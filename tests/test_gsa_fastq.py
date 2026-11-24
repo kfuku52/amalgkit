@@ -93,6 +93,27 @@ def test_provider_checksum_and_corruption_retry(tmp_path):
     assert len(calls) == 2
 
 
+def test_wrong_pair_with_provider_checksum_retries_the_corrupt_mate(tmp_path):
+    row = manifest_row()
+    files = json.loads(row['gsa_fastq_files'])
+    payloads = payloads_for_row(row)
+    mate = files[1]['filename']
+    files[1]['expected_md5'] = hashlib.md5(payloads[mate], usedforsecurity=False).hexdigest()
+    row['gsa_fastq_files'] = json.dumps(files)
+    calls = []
+
+    def transfer(**kwargs):
+        name = kwargs['source_candidates'][0]['url'].rsplit('/', 1)[-1]
+        calls.append(name)
+        payload = gzip.compress(fastq_bytes(4, 2, offset=20)) if name == mate and calls.count(mate) == 1 else payloads[name]
+        Path(kwargs['output_path']).write_bytes(payload)
+        return True
+
+    stats = gsa_fastq.prepare_run(SimpleNamespace(out_dir=str(tmp_path)), row, transfer)
+    assert stats['total_spots'] == 4
+    assert calls == [files[0]['filename'], mate, mate]
+
+
 def test_truncated_compression_is_not_published_as_valid_cache(tmp_path):
     row = manifest_row(False)
     payloads = payloads_for_row(row)

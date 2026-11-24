@@ -7,7 +7,7 @@ import pytest
 
 from amalgkit import getfastq, gsa
 from amalgkit.gsa_select import defer_unknown_count_filter, defer_unknown_count_dedup, DEFERRED_COLUMN
-from amalgkit.gsa_snapshot import publish_gsa_snapshot, preferred_gsa_snapshot
+from amalgkit.gsa_snapshot import publish_gsa_snapshot, preferred_gsa_snapshot, verified_gsa_snapshot
 from amalgkit.main import build_main_parser
 from amalgkit.metadata_utils import Metadata, load_metadata
 from amalgkit.quant import build_quant_tasks
@@ -178,6 +178,10 @@ def test_array_snapshots_aggregate_counts_without_changing_source_or_batch_ids(t
     quant_args = SimpleNamespace(out_dir=str(tmp_path), metadata='inferred', _prefer_gsa_snapshot=True, batch=2)
     loaded = load_metadata(quant_args)
     assert loaded.df['run'].tolist() == ['CRR0002']
+    published = tmp_path / 'published_reads'
+    (tmp_path / 'getfastq').rename(published)
+    assert verified_gsa_snapshot(published, str(source_path)) == str(published / 'metadata.tsv')
+    published.rename(tmp_path / 'getfastq')
     source_path.write_text(source_path.read_text().replace('leaf', 'root'))
     assert preferred_gsa_snapshot(args, str(source_path)) == str(source_path)
 

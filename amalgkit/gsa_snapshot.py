@@ -126,7 +126,10 @@ def _digest(path):
 
 
 def _paths(args):
-    directory = os.path.join(args.out_dir, "getfastq")
+    return _snapshot_paths(os.path.join(args.out_dir, "getfastq"))
+
+
+def _snapshot_paths(directory):
     paths = (directory, os.path.join(directory, "metadata.tsv"), os.path.join(directory, "gsa_metadata_state.json"))
     if any(os.path.islink(path) for path in paths):
         raise ValueError("GSA metadata snapshot paths must not be symbolic links")
@@ -221,7 +224,12 @@ def _overlay_measurements(combined, measured):
 
 def preferred_gsa_snapshot(args, source_path, read_table=False):
     """Use a verified snapshot only for an unchanged inferred metadata source."""
-    directory, snapshot_path, state_path = _paths(args)
+    return verified_gsa_snapshot(os.path.join(args.out_dir, "getfastq"), source_path, read_table=read_table)
+
+
+def verified_gsa_snapshot(getfastq_dir, source_path, *, read_table=False):
+    """Resolve a measured snapshot in the physical getfastq publication directory."""
+    directory, snapshot_path, state_path = _snapshot_paths(getfastq_dir)
     if not os.path.isfile(state_path):
         return None if read_table else source_path
     with acquire_exclusive_lock(os.path.join(directory, "gsa_metadata.lock"), lock_label="GSA measured metadata"):

@@ -441,11 +441,24 @@ def _matches_search_patterns(search_text, patterns):
     return False
 
 
-def infer_platform_family(metadata, sra_id):
-    search_text = _normalize_search_text(' '.join(_collect_metadata_text_fragments(metadata, sra_id)))
-    for family in ['ont', 'pacbio', 'illumina']:
-        if _matches_search_patterns(search_text, PLATFORM_REGEX_BY_FAMILY[family]):
+def _platform_family_from_text(text):
+    search_text = _normalize_search_text(text)
+    for family, patterns in PLATFORM_REGEX_BY_FAMILY.items():
+        if _matches_search_patterns(search_text, patterns):
             return family
+    return None
+
+
+def infer_platform_family(metadata, sra_id):
+    # Run-specific instrument metadata takes precedence over study descriptions,
+    # which may mention several technologies used for other assays.
+    for column in ('instrument', 'platform'):
+        family = _platform_family_from_text(_metadata_value(metadata, sra_id, column, default=''))
+        if family is not None:
+            return family
+    family = _platform_family_from_text(' '.join(_collect_metadata_text_fragments(metadata, sra_id)))
+    if family is not None:
+        return family
     layout = _normalize_metadata_text(_metadata_value(metadata, sra_id, 'lib_layout', default='')).lower()
     if layout == 'paired':
         return 'illumina'

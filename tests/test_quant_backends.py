@@ -139,6 +139,21 @@ class TestQuantBackendAuto:
 
         assert observed == 'oarfish'
 
+    @pytest.mark.parametrize('instrument,platform', [
+        ('Illumina NovaSeq 6000', ''),
+        ('', 'ILLUMINA'),
+    ])
+    def test_auto_backend_uses_run_instrument_before_study_description(self, instrument, platform):
+        metadata = Metadata.from_DataFrame(pandas.DataFrame({
+            'run': ['SRR26555657'],
+            'scientific_name': ['Citrullus colocynthis'],
+            'instrument': [instrument],
+            'platform': [platform],
+            'lib_layout': ['paired'],
+            'sample_description': ['HiFi and ONT for the genome assembly, plus RNA-seq for annotation'],
+        }))
+        assert resolve_quant_backend(SimpleNamespace(quant_backend='auto'), metadata, 'SRR26555657') == 'kallisto'
+
     def test_resolve_oarfish_seq_tech_auto_detects_ont_direct_rna(self):
         args = SimpleNamespace(quant_backend='auto', oarfish_seq_tech='auto')
         metadata = Metadata.from_DataFrame(pandas.DataFrame({
