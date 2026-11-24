@@ -1159,7 +1159,9 @@ def resolve_sra_download_sources(metadata, sra_stat, args, force_refresh_dynamic
     sra_id = sra_stat['sra_id']
     ind_sra = sra_stat.get('metadata_idx', get_metadata_row_index_by_run(metadata, sra_id))
     if bool(getattr(args, 'aws', False)):
-        aws_link = _get_metadata_text_cell(metadata, ind_sra, 'AWS_Link')
+        aws_link = normalize_sra_download_url(
+            'AWS', _get_metadata_text_cell(metadata, ind_sra, 'AWS_Link'), run_accession=sra_id,
+        )
         if aws_link == '':
             sys.stderr.write('AWS_Link is empty and will be skipped.\n')
         else:
@@ -1375,23 +1377,23 @@ def _parse_curl_response_metadata(stdout_txt):
     return status_code, redirect_url
 
 
-def _read_curl_content_range(header_path):
-    """Return the final bounded HTTP byte range reported by curl."""
+def _read_curl_resume_headers(header_path):
+    """Return the final HTTP byte range and strong ETag reported by curl."""
     try:
         with open(header_path, 'rb') as handle:
             raw = handle.read(1024 * 1024 + 1)
     except FileNotFoundError:
-        return None
+        return None, None
     if len(raw) > 1024 * 1024:
         raise RuntimeError('curl response headers exceeded the 1 MiB safety limit.')
-    matches = re.findall(
-        rb'(?im)^content-range:\s*bytes\s+([0-9]+)-([0-9]+)/([0-9]+|\*)\s*$',
-        raw,
-    )
-    if not matches:
-        return None
-    start, end, total = matches[-1]
-    return int(start), int(end), None if total == b'*' else int(total)
+    headers = re.split(rb'(?im)^HTTP/[^\n]*\n', raw.rstrip())[-1]
+    match = re.search(rb'(?im)^content-range:[ \t]*bytes[ \t]+([0-9]+)-([0-9]+)/([0-9]+|\*)[ \t]*\r?$', headers)
+    content_range = None
+    if match:
+        start, end, total = match.groups()
+        content_range = int(start), int(end), None if total == b'*' else int(total)
+    etag = re.search(rb'(?im)^etag:[ \t]*("[!#-~]*")[ \t]*\r?$', headers)
+    return content_range, etag[1].decode('ascii') if etag else None
 
 
 def _assert_regular_owned_resume_payload(path):
@@ -1422,7 +1424,7 @@ def _report_curl_failure(out, status_code, stderr_txt, source, artifact):
     )
 
 
-def _download_curl_ranges(curl, url, path, header_path, total, args, deadline):
+def _download_curl_ranges(curl, url, path, header_path, total, args, deadline, etag):
     """Complete an interrupted transfer using bounded, independently checked ranges."""
     chunk_size = 16 * 1024**2
     with _secure_download_temp_path(path, '.curlrange') as chunk_path:
@@ -1445,8 +1447,11 @@ def _download_curl_ranges(curl, url, path, header_path, total, args, deadline):
                     '--max-time', str(max(1, math.ceil(timeout))), '--proto', '=https',
                     '--range', f'{start}-{end}', '--max-filesize', str(length),
                     '--dump-header', header_path, '--write-out', 'AMALGKIT_CURL_STATUS:%{http_code}\n',
-                    '-o', chunk_path, url,
+                    '-o', chunk_path,
                 ]
+                if etag is not None:
+                    command.extend(['--header', f'If-Range: {etag}'])
+                command.append(url)
                 try:
                     result, stdout, _ = run_logged_command(
                         command=command, runner=subprocess.run, timeout_seconds=timeout,
@@ -1456,16 +1461,26 @@ def _download_curl_ranges(curl, url, path, header_path, total, args, deadline):
                     status = None
                 else:
                     status, _ = _parse_curl_response_metadata(stdout)
+                    content_range, observed_etag = _read_curl_resume_headers(header_path)
                     if (result.returncode == 0 and status == 206
-                            and _read_curl_content_range(header_path) == (start, end, total)
+                            and content_range == (start, end, total)
+                            and (etag is None or etag == observed_etag)
                             and _assert_regular_owned_resume_payload(chunk_path) == length):
                         break
                 if status not in (None, 0, 206, 408, 429, 500, 502, 503, 504):
                     return False
-                delay = 2 ** attempt
-                if attempt == 3 or deadline - time.monotonic() <= delay:
+                if attempt < 3:
+                    delay = 2 ** attempt
+                    if deadline - time.monotonic() <= delay:
+                        return False
+                    time.sleep(delay)
+            else:
+                # A repeatedly truncated response can still succeed with a
+                # shorter validated range. Keep the last written offset.
+                if length <= 1024**2:
                     return False
-                time.sleep(delay)
+                chunk_size = max(1024**2, length // 2)
+                continue
             with open(chunk_path, 'rb') as chunk, open(path, 'ab') as output:
                 shutil.copyfileobj(chunk, output, length=1024**2)
     return _assert_regular_owned_resume_payload(path) == total
@@ -1493,6 +1508,8 @@ def _download_with_curl_resumable(
     restarted_from_zero = False
     retries = 0
     redirect_count = 0
+    range_total = None
+    range_etag = None
 
     def retry_transfer():
         nonlocal retries
@@ -1528,6 +1545,8 @@ def _download_with_curl_resumable(
             ]
             if starting_size:
                 command.extend(['--continue-at', '-'])
+                if range_etag is not None:
+                    command.extend(['--header', f'If-Range: {range_etag}'])
             command.extend(['-o', output_path, current_url])
             tool_timeout = resolve_getfastq_tool_timeout_seconds(args)
             if tool_timeout is None:
@@ -1544,12 +1563,21 @@ def _download_with_curl_resumable(
                 stderr_label='curl stderr:',
             )
             status_code, redirect_url = _parse_curl_response_metadata(stdout_txt)
-            content_range = _read_curl_content_range(header_path)
+            content_range, etag = _read_curl_resume_headers(header_path)
+            if status_code == 206 and starting_size and range_etag is not None and etag != range_etag:
+                with open(output_path, 'r+b') as handle:
+                    handle.truncate(starting_size)
+                sys.stderr.write('Server changed the ETag of the resumed FASTQ.\n')
+                return False
+            if etag is not None and status_code in (200, 206) and range_etag is None:
+                range_etag = etag
             if out.returncode != 0:
                 _report_curl_failure(out, status_code, stderr_txt, sra_source_name, artifact_label)
                 if out.returncode == 33 and starting_size and status_code == 200 and not restarted_from_zero:
                     os.remove(output_path)
                     restarted_from_zero = True
+                    range_total = None
+                    range_etag = None
                     sys.stderr.write(
                         'Server ignored the requested HTTP byte range; restarting the transfer once.\n'
                     )
@@ -1574,19 +1602,26 @@ def _download_with_curl_resumable(
                         handle.truncate(starting_size)
                     sys.stderr.write('Discarded unverified response bytes; keeping the previous resume offset.\n')
                     return False
+                if valid_partial and status_code == 206:
+                    observed_total = content_range[2]
+                    if range_total is not None and range_total != observed_total:
+                        with open(output_path, 'r+b') as handle:
+                            handle.truncate(starting_size)
+                        sys.stderr.write('Server changed the total size of the resumed FASTQ.\n')
+                        return False
+                    range_total = observed_total
                 transient = out.returncode in (5, 6, 7, 18, 28, 35, 52, 55, 56, 92) or (
                     out.returncode == 22 and status_code in (408, 429, 500, 502, 503, 504)
                 )
                 if transient:
                     if retry_transfer():
                         continue
-                    if (sra_source_name.upper() == 'ENA' and valid_partial
-                            and status_code == 206 and content_range is not None
-                            and content_range[2] is not None and 0 < size < content_range[2]):
-                        sys.stderr.write('Continuing ENA transfer with bounded HTTP byte ranges.\n')
+                    provider = sra_source_name.upper()
+                    if provider in {'ENA', 'GSA'} and range_total is not None and 0 < size < range_total:
+                        sys.stderr.write(f'Continuing {provider} transfer with bounded HTTP byte ranges.\n')
                         return _download_curl_ranges(
-                            curl_exe, current_url, output_path, header_path, content_range[2],
-                            args, transfer_started_at + transfer_timeout,
+                            curl_exe, current_url, output_path, header_path, range_total,
+                            args, transfer_started_at + transfer_timeout, range_etag,
                         )
                 return False
             if status_code is None:
@@ -1606,6 +1641,8 @@ def _download_with_curl_resumable(
                     )
                     return False
                 current_url = next_url
+                range_total = None
+                range_etag = None
                 redirect_count += 1
                 continue
             if not 200 <= status_code < 300:
@@ -1623,6 +1660,8 @@ def _download_with_curl_resumable(
                         return False
                     os.remove(output_path)
                     restarted_from_zero = True
+                    range_total = None
+                    range_etag = None
                     sys.stderr.write(
                         'Server ignored or changed the requested HTTP byte range; restarting the transfer once.\n'
                     )

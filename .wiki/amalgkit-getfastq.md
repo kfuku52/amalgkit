@@ -139,10 +139,14 @@ may be partial. Changing a semantic option invalidates only affected run directo
 files and valid outputs for other runs remain available. After every requested run reaches the complete
 phase, `getfastq/getfastq_completion.json` records the validated run set for workflow-level checks.
 
-When an ENA original FASTQ repeatedly disconnects during a resumable download,
-getfastq retries with bounded byte ranges. It retains accepted bytes and verifies
-the provider's size and checksum when available, along with gzip integrity, before
-using the completed file.
+When an ENA or GSA original FASTQ repeatedly disconnects during a resumable
+download, getfastq retries with bounded byte ranges. It can shorten a range
+after repeated transfer failures and verifies the returned coordinates and
+the strong ETag when one has been observed. It also verifies the provider's
+size and checksum when available, along with gzip integrity, before using
+the completed file. For SRA metadata with a legacy NCBI AWS bucket link
+matching the selected run, getfastq uses the current public HTTPS endpoint
+for that accession.
 
 For shared output storage that cannot provide a private directory, put the
 public original FASTQ fallback's partial downloads and locks on a local disk:

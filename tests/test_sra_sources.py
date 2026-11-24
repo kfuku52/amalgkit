@@ -154,3 +154,15 @@ def test_read_bounded_response_caps_bytes():
         read_bounded_response(BytesIO(b'z' * 100), max_bytes=10, timeout=30)
     assert read_bounded_response(BytesIO(b'hello'), max_bytes=100, timeout=30) == b'hello'
     assert read_bounded_response(BytesIO(b'z' * 10), max_bytes=10, timeout=30) == b'z' * 10
+
+
+@pytest.mark.parametrize('suffix', ['lite.1', 'sralite.1'])
+def test_normalize_legacy_ncbi_aws_route_to_public_https(suffix):
+    run = 'SRR24323186'
+    url = f's3://sra-pub-zq-8/{run}/{run}.{suffix}'
+    assert normalize_sra_download_url('AWS', url, run) == (
+        f'https://sra-pub-run-odp.s3.amazonaws.com/sra/{run}/{run}'
+    )
+    assert normalize_sra_download_url('AWS', url, 'SRR24323188') == url
+    other_bucket = url.replace('sra-pub-zq-8', 'private-bucket')
+    assert normalize_sra_download_url('AWS', other_bucket, run) == other_bucket

@@ -1766,3 +1766,50 @@ def test_ena_retries_bounded_ranges_after_open_ended_resume_fails(tmp_path, monk
     assert result is (not bad_range)
     assert requested == ['2-7'] * (4 if bad_range else 2)
     assert output.read_bytes() == (payload[:2] if bad_range else payload)
+
+
+@pytest.mark.parametrize('changed_etag', [False, True])
+def test_gsa_retries_shorter_ranges_and_binds_etag(tmp_path, monkeypatch, changed_etag):
+    payload = b'ab' + bytes(range(256)) * (3 * 4096)
+    output = tmp_path / 'reads.fastq.gz'
+    output.write_bytes(payload[:2])
+    ranges = []
+    open_requests = 0
+    etag = '"original"'
+
+    def fake_run(cmd, **kwargs):
+        nonlocal open_requests
+        destination = Path(cmd[cmd.index('-o') + 1])
+        headers = Path(cmd[cmd.index('--dump-header') + 1])
+        if '--range' not in cmd:
+            open_requests += 1
+            if open_requests == 4:
+                return subprocess.CompletedProcess(cmd, 56, stdout=b'AMALGKIT_CURL_STATUS:000\n', stderr=b'')
+            start, end = 2, len(payload) - 1
+            successful = False
+        else:
+            start, end = map(int, cmd[cmd.index('--range') + 1].split('-'))
+            ranges.append((start, end))
+            assert cmd[cmd.index('--header') + 1] == f'If-Range: {etag}'
+            successful = end - start + 1 <= 2 * 1024**2
+            if successful:
+                destination.write_bytes(payload[start:end + 1])
+        response_tag = '"changed"' if changed_etag and successful else etag
+        headers.write_bytes((
+            f'HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{len(payload)}\r\n'
+            f'ETag: {response_tag}\r\n\r\n'
+        ).encode())
+        return subprocess.CompletedProcess(cmd, 0 if successful else 56,
+                                           stdout=b'AMALGKIT_CURL_STATUS:206\n', stderr=b'')
+
+    monkeypatch.setattr('amalgkit.getfastq.subprocess.run', fake_run)
+    monkeypatch.setattr('amalgkit.getfastq.time.sleep', lambda _: None)
+    result = download_with_curl(
+        source_url='https://download.cncb.ac.cn/gsa/CRA005425/CRR342283/CRR342283_f1.fastq.gz',
+        output_path=str(output), args=SimpleNamespace(sra_download_transfer_timeout_seconds=60),
+        sra_source_name='GSA', artifact_label='GSA original FASTQ', resume_existing=True,
+    )
+    assert result is (not changed_etag)
+    assert ranges[:4] == [(2, len(payload) - 1)] * 4
+    assert ranges[4][0] == 2 and ranges[4][1] < ranges[0][1]
+    assert output.read_bytes() == (payload[:2] if changed_etag else payload)
