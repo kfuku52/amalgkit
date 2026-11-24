@@ -5,6 +5,15 @@ Releases provide generated notes only for tagged releases. Patch-only updates
 remain on the default branch and are recorded below; consult this file rather
 than the Releases page for those changes.
 
+### 0.16.111 - 2026-11-25
+
+- Resume interrupted GSA FASTQ transfers with bounded byte ranges and resolve
+  older SRA AWS download links.
+- Validate GSA FASTQ structure, read counts, and checksums in one pass and expose
+  verified measured metadata to workflows that supply explicit input metadata.
+- Choose the quantification backend using the run's instrument or platform
+  before inferring the technology from study descriptions.
+
 ### 0.16.110 - 2026-11-19
 
 - Verify copied getfastq FASTQs and statistics against the original workspace
