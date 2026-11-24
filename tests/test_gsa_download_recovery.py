@@ -23,14 +23,16 @@ def install_failed_transfer(monkeypatch, output, *, code=18, status=200, detail=
 
     def run(command, **kwargs):
         start = output.stat().st_size if output.exists() else 0
-        calls.append(start)
+        byte_range = command[command.index('--range') + 1] if '--range' in command else None
+        calls.append((start, byte_range))
         header = command[command.index('--dump-header') + 1]
         http_status = 206 if start and status == 200 else status
         headers = 'HTTP/1.1 {} Response\r\n'.format(http_status)
         if http_status == 206:
             headers += 'Content-Range: bytes {}-9/10\r\n'.format(start)
         if http_status in (200, 206):
-            with output.open('ab') as f:
+            destination = command[command.index('-o') + 1]
+            with open(destination, 'wb' if byte_range else 'ab') as f:
                 f.write(b'x')
         with open(header, 'w') as f:
             f.write(headers + '\r\n')
@@ -50,7 +52,7 @@ def test_transient_retries_are_bounded_and_keep_partial_without_urllib(tmp_path,
         sra_id='CRR0001', source_url_original='https://download.cncb.ac.cn/gsa/run.fastq.gz', output_path=str(output),
         args=args(), sra_source_name='GSA', artifact_label='GSA original FASTQ', resume_existing=True,
     )
-    assert calls == [0, 1, 2, 3]
+    assert calls == [(start, None) for start in range(4)] + [(4, '4-9')] * 4
     assert output.read_bytes() == b'xxxx'
     assert 'exit=18, HTTP=206' in capsys.readouterr().err
 
@@ -62,7 +64,7 @@ def test_permanent_http_failure_is_not_retried_and_diagnostics_redact_urls(tmp_p
     assert not getfastq.download_with_curl(
         'https://download.cncb.ac.cn/gsa/run.fastq.gz', str(output), args(), 'GSA', resume_existing=True,
     )
-    assert calls == [0]
+    assert calls == [(0, None)]
     error = capsys.readouterr().err
     assert 'exit=22, HTTP=404' in error and 'not found' in error
     assert all(secret not in error for secret in ('secret', 'private', 'fragment', 'user:'))
@@ -76,7 +78,7 @@ def test_automatic_retry_obeys_original_transfer_deadline(tmp_path, monkeypatch)
     assert not getfastq.download_with_curl(
         'https://download.cncb.ac.cn/gsa/run.fastq.gz', str(output), args(), 'GSA', resume_existing=True,
     )
-    assert calls == [0]
+    assert calls == [(0, None)]
 
 
 @pytest.mark.integration
