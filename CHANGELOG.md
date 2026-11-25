@@ -5,6 +5,13 @@ Releases provide generated notes only for tagged releases. Patch-only updates
 remain on the default branch and are recorded below; consult this file rather
 than the Releases page for those changes.
 
+### 0.16.112 - 2026-11-25
+
+- Run GSA read acquisition concurrently within the configured download limit.
+- Prefetch public reads separately and process them from a verified shared cache.
+- Reuse fresh FASTQ hashes supplied by a trusted workflow during quantification
+  after checking the current file identities.
+
 ### 0.16.111 - 2026-11-25
 
 - Resume interrupted GSA FASTQ transfers with bounded byte ranges and resolve
