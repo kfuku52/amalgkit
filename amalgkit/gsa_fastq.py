@@ -303,7 +303,7 @@ def _read_cached_stats(directory, files):
         return None
 
 
-def prepare_run(args, row, download, *, cache_only=False):
+def prepare_run(args, row, download, *, cache_only=False, max_file_workers=1):
     """Download and validate once under a cache lock; retain originals for round 2."""
     files = read_manifest(row)
     directory = cache_directory(args, row)
@@ -314,42 +314,66 @@ def prepare_run(args, row, download, *, cache_only=False):
             return cached
         if cache_only:
             raise ValueError("GSA input must be prefetched again: {}".format(row["run"]))
+        entries = {os.path.join(directory, entry["filename"]): entry for entry in files}
         retried_files = set()
-        for _ in range(len(files) + 1):
+
+        def discard_corrupt(error):
+            filename = error.path.removesuffix(".part")
+            if filename not in entries:
+                raise error
+            _file_identity(error.path)
+            os.remove(error.path)
+            if filename in retried_files:
+                raise error
+            retried_files.add(filename)
+            print("Corrupt GSA FASTQ; retrying the affected file once: {}".format(error.path), flush=True)
+
+        def fetch(path):
+            entry = entries[path]
+            partial = path + ".part"
+            for candidate in (path, partial):
+                if os.path.lexists(candidate):
+                    _file_identity(candidate)
+            if os.path.exists(path):
+                return
+            while True:
+                if not download(
+                    sra_id=row["run"],
+                    source_candidates=entry["sources"],
+                    output_path=partial,
+                    args=args,
+                    artifact_label="GSA original FASTQ",
+                    resume_existing=True,
+                ):
+                    raise OSError("GSA FASTQ download failed: {}".format(row["run"]))
+                try:
+                    _validate_file_size(partial, entry)
+                except GsaCorruptInputError as exc:
+                    discard_corrupt(exc)
+                    continue
+                os.replace(partial, path)
+                return
+
+        if max_file_workers > 1 and len(entries) > 1:
+            _, failures = run_tasks_with_optional_threads(entries, fetch, max_workers=max_file_workers)
+            if len(failures) == 1:
+                raise failures[0][1]
+            if failures:
+                names = ", ".join(os.path.basename(path) for path, _ in failures)
+                raise_task_failures(
+                    failures, f"GSA FASTQ download failed for {row['run']}: {names}", error_type=OSError
+                )
+        else:
+            for path in entries:
+                fetch(path)
+
+        while True:
             try:
-                for entry in files:
-                    path = os.path.join(directory, entry["filename"])
-                    partial = path + ".part"
-                    for candidate in (path, partial):
-                        if os.path.lexists(candidate):
-                            _file_identity(candidate)
-                    if not os.path.exists(path):
-                        if not download(
-                            sra_id=row["run"],
-                            source_candidates=entry["sources"],
-                            output_path=partial,
-                            args=args,
-                            artifact_label="GSA original FASTQ",
-                            resume_existing=True,
-                        ):
-                            raise OSError("GSA FASTQ download failed: {}".format(row["run"]))
-                        _validate_file_size(partial, entry)
-                        os.replace(partial, path)
                 stats, identities = _scan_inputs(directory, files)
                 break
             except GsaCorruptInputError as exc:
-                owned_paths = {
-                    os.path.join(directory, entry["filename"]) + suffix for entry in files for suffix in ("", ".part")
-                }
-                if exc.path not in owned_paths:
-                    raise
-                _file_identity(exc.path)
-                os.remove(exc.path)
-                filename = exc.path.removesuffix(".part")
-                if filename in retried_files:
-                    raise
-                retried_files.add(filename)
-                print("Corrupt GSA FASTQ; retrying the affected file once: {}".format(exc.path), flush=True)
+                discard_corrupt(exc)
+                fetch(exc.path.removesuffix(".part"))
         result = {"schema": CACHE_SCHEMA, "stats": stats, "files": identities}
         with atomic_output_path(os.path.join(directory, "validated.json")) as temporary:
             with open(temporary, "w") as handle:
@@ -369,10 +393,17 @@ def prepare_gsa_metadata(args, metadata, download, *, max_workers=1, cache_only=
         metadata.df.get("gsa_input_seconds", pandas.Series(index=metadata.df.index, dtype=float)), errors="coerce"
     ).astype(float)
     rows = dict(metadata.df.loc[_gsa_mask(metadata.df)].iterrows())
+    download_limit = resolve_optional_download_concurrency_limit(args, "gsa_download_max_concurrency")
+    workers = min(max_workers, download_limit) if download_limit else max_workers
+    parallel_runs = workers > 1 and len(rows) > 1
+    file_workers = 1
+    if not parallel_runs and not cache_only:
+        worker_budget = getattr(args, "threads", 1)
+        file_workers = min(worker_budget, download_limit) if download_limit else worker_budget
 
     def prepare(index):
         started = time.perf_counter()
-        stats = prepare_run(args, rows[index], download, cache_only=cache_only)
+        stats = prepare_run(args, rows[index], download, cache_only=cache_only, max_file_workers=file_workers)
         seconds = time.perf_counter() - started
         print(
             "Prepared GSA input {}: {:,} spots, {:,} bp; {:.1f} sec (download/cache and validation).".format(
@@ -382,9 +413,7 @@ def prepare_gsa_metadata(args, metadata, download, *, max_workers=1, cache_only=
         )
         return stats, seconds
 
-    download_limit = resolve_optional_download_concurrency_limit(args, "gsa_download_max_concurrency")
-    workers = min(max_workers, download_limit) if download_limit else max_workers
-    if workers > 1 and len(rows) > 1:
+    if parallel_runs:
         results, failures = run_tasks_with_optional_threads(rows, prepare, max_workers=workers)
         failed_runs = ", ".join(str(rows[index]["run"]) for index, _ in failures)
         raise_task_failures(failures, f"GSA input preparation failed for: {failed_runs}", error_type=OSError)

@@ -109,6 +109,12 @@ getfastq outputs. The raw cache can serve more than one job and is retained on
 completion. The standard combined mode remains `--read_stage all`.
 
 
+Within the configured GSA transfer limit, getfastq can fetch both mates of a
+single run concurrently when one run is using the available download workers.
+The paired FASTQs are validated together before they are published. If a
+transfer stops, the completed mate and partial transfer remain available for
+retry.
+
 ## FASTQ Processing
 
 Common options:

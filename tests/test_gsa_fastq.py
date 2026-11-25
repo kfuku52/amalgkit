@@ -241,6 +241,50 @@ def test_preparing_multiple_gsa_runs_keeps_metadata_order_and_counts(tmp_path):
     assert result.df['read_count_status'].tolist() == ['measured', 'measured']
 
 
+def test_single_gsa_run_prefetches_mates_concurrently_with_one_shared_budget(tmp_path):
+    row = manifest_row()
+    payloads = payloads_for_row(row)
+    option = SimpleNamespace(out_dir=str(tmp_path), threads=4, gsa_download_max_concurrency=2)
+    metadata = Metadata.from_DataFrame(pandas.DataFrame([row]))
+    barrier = threading.Barrier(2)
+    transfer = downloader(payloads, [])
+
+    def concurrent_download(**kwargs):
+        barrier.wait(timeout=5)
+        return transfer(**kwargs)
+
+    result = gsa_fastq.prepare_gsa_metadata(option, metadata, concurrent_download, max_workers=1)
+    assert result.df.loc[0, 'total_spots'] == 4
+    assert result.df.loc[0, 'total_bases'] == 80
+    assert result.df.loc[0, 'gsa_input_fingerprint'] == gsa_fastq.prepare_run(
+        option, row, lambda **_: pytest.fail('verified mates were already cached'),
+    )['gsa_input_fingerprint']
+
+
+def test_gsa_parallel_failure_keeps_successful_mate_and_partial_bytes(tmp_path):
+    row = manifest_row()
+    payloads = payloads_for_row(row)
+    first, second = list(payloads)
+    option = SimpleNamespace(out_dir=str(tmp_path))
+    transfer = downloader(payloads, [])
+
+    def interrupted_download(**kwargs):
+        if kwargs['source_candidates'][0]['url'].endswith(second):
+            Path(kwargs['output_path']).write_bytes(payloads[second][:5])
+            return False
+        return transfer(**kwargs)
+
+    with pytest.raises(OSError, match='GSA FASTQ download failed'):
+        gsa_fastq.prepare_run(option, row, interrupted_download, max_file_workers=2)
+    directory = Path(gsa_fastq.cache_directory(option, row))
+    assert (directory / first).read_bytes() == payloads[first]
+    assert (directory / (second + '.part')).read_bytes() == payloads[second][:5]
+    assert not (directory / 'validated.json').exists()
+    calls = []
+    gsa_fastq.prepare_run(option, row, downloader(payloads, calls), max_file_workers=2)
+    assert calls == [second]
+
+
 def test_explicit_header_mates_must_match_manifest(tmp_path):
     row = manifest_row()
     payloads = payloads_for_row(row)
