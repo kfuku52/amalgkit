@@ -27,8 +27,10 @@ def test_crc_and_late_truncation_are_rejected_without_published_checksum(tmp_pat
         target.write_bytes(payload)
         with pytest.raises(FastqDownloadIntegrityError):
             validate_download(target, {})
-    target.write_bytes(good + good)
+    concatenated = good + good + b'\0' * 513
+    target.write_bytes(concatenated)
     validate_download(target, {})  # All concatenated gzip members are valid.
+    validate_download(target, entry(concatenated))  # Hash compressed members and padding.
 
 
 def test_md5_and_size_are_checked_even_for_valid_gzip(tmp_path):

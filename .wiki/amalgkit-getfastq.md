@@ -81,11 +81,30 @@ Downloaded files must be non-empty. Transfer, TLS, HTTP, or malformed-provider f
 next enabled source instead of aborting the entire fallback chain. ENA locations are taken from its
 official filereport fields; AMALGKIT does not synthesize an `.sra` URL.
 
-Public original FASTQ fallback validates ENA's per-file MD5 and byte count
-when available and reads the entire gzip stream, including all CRC trailers,
-before publishing or trimming it. One corrupt transfer is downloaded again;
-a second integrity failure stops that fallback without publishing the broken
-file. This transfer retry does not resubmit a scheduler job or skip any run.
+The default `--read_source_format auto` selects an advertised full-quality
+SRA archive when available. If no SRA archive is advertised, AMALGKIT can
+select ENA's original FASTQ. Use `--read_source_format fastq` to request
+original FASTQ first, or `--read_source_format sra` to request an archive.
+`--allow_read_format_fallback` defaults to `no`. Set it to `yes` to let a run
+switch between original FASTQ and full-quality SRA upon failure, before its
+reads have been processed. A format change starts with a fresh download;
+it can change stored qualities or extraction details. An existing valid raw
+or processed cache remains reusable under its acquisition policy.
+
+Original FASTQ mirrors can share a partial file when their advertised size
+and MD5 match. Without both, partial downloads stay with the source that
+produced them. Each completed original FASTQ passes the available size and
+MD5 checks and gzip integrity validation before publication. A corrupt
+response can move to another eligible source. This policy does not resubmit
+scheduler jobs or skip runs.
+
+For example, prefer original FASTQ and allow a fresh SRA download if needed:
+
+```bash
+amalgkit getfastq --metadata /shared/project/metadata.tsv --out_dir ./fetch-work \
+  --read_stage prefetch --prefetch_dir /shared/project/raw-reads \
+  --read_source_format fastq --allow_read_format_fallback yes
+```
 
 ### Download and preprocess in separate jobs
 

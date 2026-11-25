@@ -3,6 +3,7 @@ import pandas
 import numpy
 import errno
 import gzip
+import hashlib
 import http.client
 import ssl
 import os
@@ -97,7 +98,8 @@ class TestRunFasterqDumpOutputValidation:
             run_fasterq_dump(sra_stat, args, metadata, start=1, end=10)
         assert run_calls['count'] == 2
 
-    def test_retries_then_fails_when_exit_zero_generates_empty_fastq(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize('allow_fallback', [False, True])
+    def test_retries_then_fails_when_exit_zero_generates_empty_fastq(self, tmp_path, monkeypatch, allow_fallback):
         sra_id = 'SRR001'
         (tmp_path / '{}.sra'.format(sra_id)).write_text('initial')
         metadata = self._metadata_for_extraction(sra_id)
@@ -108,6 +110,7 @@ class TestRunFasterqDumpOutputValidation:
             'layout': 'single',
         }
         args = self._args_for_fasterq_dump()
+        args.allow_read_format_fallback = allow_fallback
         run_calls = {'count': 0}
         fallback_calls = {'count': 0}
 
@@ -136,7 +139,7 @@ class TestRunFasterqDumpOutputValidation:
             run_fasterq_dump(sra_stat, args, metadata, start=1, end=10)
 
         assert run_calls['count'] == 2
-        assert fallback_calls['count'] == 1
+        assert fallback_calls['count'] == int(allow_fallback)
         assert not (tmp_path / '{}.fastq'.format(sra_id)).exists()
 
     def test_raises_when_fasterq_dump_output_path_is_directory(self, tmp_path, monkeypatch):
@@ -1569,8 +1572,9 @@ def test_paired_original_fastq_retry_reuses_the_verified_first_mate(tmp_path, mo
 
     def fake_download(**kwargs):
         output_path = kwargs['output_path']
-        download_calls.append(os.path.basename(output_path))
-        if output_path.endswith('_2.fastq.gz'):
+        name = os.path.basename(output_path).split('.source-')[0].split('.expected-')[0]
+        download_calls.append(name)
+        if name.endswith('_2.fastq.gz'):
             mate2_attempts['count'] += 1
             if mate2_attempts['count'] == 1:
                 return False
@@ -1615,7 +1619,7 @@ def test_paired_original_fastq_retry_reuses_the_verified_first_mate(tmp_path, mo
         failed_copy = False
 
         def cross_device_replace(src, dst):
-            if Path(src).is_relative_to(scratch):
+            if Path(src).is_relative_to(scratch) and not Path(dst).is_relative_to(scratch):
                 raise OSError(errno.EXDEV, 'different filesystem')
             return real_replace(src, dst)
 
@@ -1666,7 +1670,9 @@ def test_paired_original_fastq_retry_reuses_the_verified_first_mate(tmp_path, mo
 
 def test_verified_original_fastq_continues_short_partial(tmp_path, monkeypatch):
     output_path = tmp_path / 'SRR001_1.fastq.gz'
-    output_path.write_bytes(b'ab')
+    url = 'https://ftp.sra.ebi.ac.uk/run.fastq.gz'
+    key = hashlib.sha256(url.encode()).hexdigest()[:24]
+    output_path.with_name(f'{output_path.name}.source-{key}').write_bytes(b'ab')
     observed = {}
 
     def fake_download(**kwargs):
@@ -1682,7 +1688,7 @@ def test_verified_original_fastq_continues_short_partial(tmp_path, monkeypatch):
         {
             'expected_bytes': 6,
             'expected_md5': None,
-            'sources': [{'source_name': 'ENA', 'url': 'https://ftp.sra.ebi.ac.uk/run.fastq.gz'}],
+            'sources': [{'source_name': 'ENA', 'url': url}],
         },
         str(output_path),
         SimpleNamespace(),
@@ -1817,8 +1823,6 @@ def test_gsa_retries_shorter_ranges_and_binds_etag(tmp_path, monkeypatch, change
 
 @pytest.mark.parametrize('original', [False, True])
 def test_staged_reads_survive_a_different_processing_workspace(tmp_path, monkeypatch, original):
-    from hashlib import md5
-
     run = 'SRR001'
     raw = tmp_path / 'raw'
     raw.mkdir(mode=0o700)
@@ -1843,7 +1847,7 @@ def test_staged_reads_survive_a_different_processing_workspace(tmp_path, monkeyp
             stats['ena_public_original_fastqs'] = [{
                 'filename': run + '.fastq.gz',
                 'expected_bytes': len(payload),
-                'expected_md5': md5(payload).hexdigest(),
+                'expected_md5': hashlib.md5(payload).hexdigest(),
                 'sources': [{'source_name': 'ENA', 'url': 'https://ftp.sra.ebi.ac.uk/reads'}],
             }]
             return 'original-fastq'
@@ -1891,3 +1895,148 @@ def test_staged_reads_survive_a_different_processing_workspace(tmp_path, monkeyp
     cache_path.write_bytes(b'amended')
     with pytest.raises(ValueError, match='Prefetched reads missing or invalid'):
         getfastq.run_fasterq_dump(status, args, metadata, 1, 1)
+
+
+@pytest.mark.parametrize('first_result', ['interrupted', 'bad checksum', 'unverified'])
+def test_mirror_resume_preserves_only_a_proven_shared_prefix(tmp_path, monkeypatch, first_result):
+    payload = gzip.compress(b'@read\nACGT\n+\nIIII\n')
+    first_url = 'https://ftp.sra.ebi.ac.uk/first/SRR001.fastq.gz'
+    second_url = 'https://ftp.sra.ebi.ac.uk/second/SRR001.fastq.gz'
+    identity = {'expected_bytes': len(payload), 'expected_md5': hashlib.md5(payload).hexdigest()}
+    entries = getfastq._build_ena_original_fastq_entries(
+        [first_url, second_url], {first_url: identity, second_url: identity},
+    )
+    assert len(entries) == 1
+    entry = entries[0]
+    if first_result == 'unverified':
+        entry.pop('expected_md5')
+    offsets = []
+
+    def transfer(**kwargs):
+        path = Path(kwargs['output_path'])
+        offset = path.stat().st_size if path.exists() else 0
+        url = kwargs['source_url_original']
+        offsets.append((url, offset))
+        if url == first_url:
+            if first_result == 'bad checksum':
+                path.write_bytes(b'x' * len(payload))
+                return True
+            path.write_bytes(payload[:10])
+            return False
+        with path.open('ab') as handle:
+            handle.write(payload[offset:])
+        return True
+
+    monkeypatch.setattr(getfastq, '_download_file_from_source_without_semaphore', transfer)
+    dest = tmp_path / 'SRR001.fastq.gz'
+    download_verified_original_fastq('SRR001', entry, str(dest), SimpleNamespace())
+    assert dest.read_bytes() == payload
+    assert offsets == [(first_url, 0), (second_url, 10 if first_result == 'interrupted' else 0)]
+    assert list(tmp_path.iterdir()) == [dest]
+
+
+@pytest.mark.parametrize('same_checksum', [False, True])
+def test_retry_on_another_host_retains_partial_only_for_the_same_object(tmp_path, monkeypatch, same_checksum):
+    first_url = 'https://ftp.sra.ebi.ac.uk/first/SRR001.fastq.gz'
+    second_url = 'https://ftp.sra.ebi.ac.uk/second/SRR001.fastq.gz'
+    payload = gzip.compress(b'@read\nACGT\n+\nIIII\n')
+    offsets = []
+    entry = {
+        'expected_bytes': len(payload),
+        'expected_md5': hashlib.md5(payload).hexdigest(),
+        'sources': [{'source_name': 'ENA', 'url': first_url}],
+    }
+
+    def transfer(**kwargs):
+        path = Path(kwargs['output_path'])
+        offset = path.stat().st_size if path.exists() else 0
+        offsets.append(offset)
+        if kwargs['source_url_original'] == first_url:
+            path.write_bytes(payload[:10])
+            return False
+        with path.open('ab') as handle:
+            handle.write(payload[offset:])
+        return True
+
+    monkeypatch.setattr(getfastq, '_download_file_from_source_without_semaphore', transfer)
+    dest = tmp_path / 'SRR001.fastq.gz'
+    with pytest.raises(FileNotFoundError, match='Original FASTQ download failed'):
+        download_verified_original_fastq('SRR001', entry, str(dest), SimpleNamespace())
+    entry['sources'][0]['url'] = second_url
+    if not same_checksum:
+        payload = gzip.compress(b'@read\nTGCA\n+\nIIII\n')
+        entry.update(expected_bytes=len(payload), expected_md5=hashlib.md5(payload).hexdigest())
+    download_verified_original_fastq('SRR001', entry, str(dest), SimpleNamespace())
+    assert dest.read_bytes() == payload
+    assert offsets == [0, 10 if same_checksum else 0]
+
+
+@pytest.mark.parametrize('allowed', [False, True])
+@pytest.mark.parametrize('first_format', ['fastq', 'sra'])
+def test_prefetch_switches_format_only_with_permission(tmp_path, monkeypatch, allowed, first_format):
+    run = 'SRR001'
+    raw = tmp_path / 'raw'
+    raw.mkdir(mode=0o700)
+    args = SimpleNamespace(
+        prefetch_dir=str(raw), read_stage='prefetch', read_source_format=first_format,
+        allow_read_format_fallback=allowed, redo=False, ncbi=True,
+    )
+    metadata = Metadata.from_DataFrame(pandas.DataFrame([{
+        'run': run, 'lib_layout': 'single', 'total_spots': 1, 'spot_length': 4,
+        'total_bases': 4,
+    }]))
+    calls = []
+
+    def fastq(stats, _args, _start, _end):
+        calls.append('fastq')
+        if first_format == 'fastq':
+            return None
+        path = Path(stats['getfastq_sra_dir']) / f'{run}.fastq.gz'
+        path.write_bytes(gzip.compress(b'@r\nACGT\n+\nIIII\n'))
+        return getfastq.RunFileState(work_dir=str(path.parent))
+
+    def archive(**kwargs):
+        calls.append('sra')
+        if first_format == 'sra':
+            return False
+        Path(kwargs['output_path']).write_bytes(b'SRA archive')
+        return True
+
+    monkeypatch.setattr(getfastq, 'resolve_sra_download_sources', lambda **_: {'NCBI': 'https://ncbi.nlm.nih.gov/SRR001.sra'})
+    monkeypatch.setattr(getfastq, 'download_selected_original_fastqs', fastq)
+    monkeypatch.setattr(getfastq, 'download_file_from_candidate_sources', archive)
+    other = 'sra' if first_format == 'fastq' else 'fastq'
+    if allowed:
+        getfastq.prefetch_public_run(args, metadata, run)
+        paths, _ = getfastq.read_prefetched_run(args, run)
+        assert Path(paths[0]).name == f'{run}.' + ('sra' if other == 'sra' else 'fastq.gz')
+        assert calls == [first_format, other]
+        args.allow_read_format_fallback = False
+        with pytest.raises(ValueError, match='Prefetched reads.*was requested'):
+            getfastq.prefetch_public_run(args, metadata, run)
+    else:
+        with pytest.raises(FileNotFoundError, match='download failed'):
+            getfastq.prefetch_public_run(args, metadata, run)
+        assert calls == [first_format]
+        assert not (raw / run / 'prefetched.json').exists()
+
+
+def test_sra_candidate_selection_excludes_reduced_quality_archives():
+    candidates = {
+        'NCBI': 'https://sra-download.ncbi.nlm.nih.gov/SRR001/SRR001.sralite',
+        'DDBJ': 'https://ddbj.nig.ac.jp/public/ddbj_database/dra/sralite/ByExp/litesra/SRR001.sra',
+        'AWS': 'https://sra-pub-run-odp.s3.amazonaws.com/sra/SRR001/SRR001',
+    }
+    assert getfastq.full_quality_sra_candidates(candidates) == [
+        {'source_name': 'AWS', 'url': candidates['AWS']},
+    ]
+
+
+def test_permission_to_try_another_format_does_not_invalidate_processed_reads():
+    run = 'SRR001'
+    metadata = Metadata.from_DataFrame(pandas.DataFrame([{'run': run, 'total_bases': 4}]))
+    stat = {'sra_id': run, 'layout': 'single', 'metadata_idx': 0}
+    args = SimpleNamespace(read_source_format='fastq', allow_read_format_fallback=False)
+    original = getfastq.build_getfastq_run_fingerprint(args, stat, {'num_bp_per_sra': 4}, metadata)
+    args.allow_read_format_fallback = True
+    assert getfastq.build_getfastq_run_fingerprint(args, stat, {'num_bp_per_sra': 4}, metadata) == original

@@ -18,6 +18,7 @@ import pandas
 
 from amalgkit.fastq_utils import is_private_file_value, paired_fastq_header_status
 from amalgkit.download_utils import (
+    HashingInput,
     acquire_exclusive_lock,
     calculate_file_md5,
     resolve_download_dir,
@@ -191,25 +192,6 @@ def _validate_file_size(path, entry):
         raise GsaCorruptInputError(path, "GSA FASTQ byte count mismatch")
 
 
-class _HashedInput(io.RawIOBase):
-    def __init__(self, source, with_md5):
-        self.source = source
-        self.sha256 = hashlib.sha256()
-        self.md5 = hashlib.md5(usedforsecurity=False) if with_md5 else None
-
-    def readable(self):
-        return True
-
-    def readinto(self, buffer):
-        size = self.source.readinto(buffer)
-        if size:
-            chunk = memoryview(buffer)[:size]
-            self.sha256.update(chunk)
-            if self.md5 is not None:
-                self.md5.update(chunk)
-        return size
-
-
 def _open_fastq_stream(raw, path):
     if path.lower().endswith(".gz"):
         return gzip.GzipFile(fileobj=raw, mode="rb")
@@ -235,7 +217,10 @@ def _scan_inputs(directory, files):
             if before.st_size <= 0 or (expected_size is not None and before.st_size != expected_size):
                 raise GsaCorruptInputError(path, "GSA FASTQ byte count mismatch")
             expected_md5 = entry.get("expected_md5")
-            hashed = _HashedInput(handle, expected_md5 is not None)
+            sha256 = hashlib.sha256()
+            md5 = hashlib.md5(usedforsecurity=False) if expected_md5 is not None else None
+            checksums = (sha256, md5) if md5 is not None else (sha256,)
+            hashed = HashingInput(handle, *checksums)
             with io.BufferedReader(hashed, buffer_size=1024**2) as stream:
                 with _open_fastq_stream(stream, path) as reads:
                     yield reads
@@ -247,10 +232,10 @@ def _scan_inputs(directory, files):
             fields = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
             if any(getattr(before, field) != getattr(after, field) for field in fields):
                 raise OSError("GSA FASTQ changed during verification: {}".format(path))
-            if hashed.md5 is not None and hashed.md5.hexdigest() != expected_md5:
+            if md5 is not None and md5.hexdigest() != expected_md5:
                 raise GsaCorruptInputError(path, "GSA FASTQ checksum mismatch")
             name = entry["filename"]
-            digests[name] = hashed.sha256.hexdigest()
+            digests[name] = sha256.hexdigest()
             identities[name] = {"size": before.st_size, "mtime_ns": before.st_mtime_ns, "ctime_ns": before.st_ctime_ns}
 
     spots, bases = 0, 0

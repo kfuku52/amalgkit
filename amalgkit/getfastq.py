@@ -1112,20 +1112,29 @@ def _resolve_cached_sra_download_source_url(metadata, row_index, source_name, sr
 
 
 def _build_ena_original_fastq_entries(fastq_urls, integrity=None):
-    entries = []
+    entries = {}
     for url in fastq_urls:
         try:
             filename = os.path.basename(urllib.parse.urlparse(url).path)
         except ValueError:
-            filename = ''
-        if filename == '':
             continue
-        entries.append({
-            'filename': filename,
-            'sources': [{'source_name': 'ENA', 'url': url}],
-            **(integrity or {}).get(url, {}),
-        })
-    return entries
+        if not filename:
+            continue
+        identity = (integrity or {}).get(url, {})
+        source = {'source_name': 'ENA', 'url': url}
+        entry = entries.get(filename)
+        if entry is None:
+            entries[filename] = {'filename': filename, 'sources': [source], **identity}
+            continue
+        if source in entry['sources']:
+            continue
+        if not (
+            identity.get('expected_md5') and identity.get('expected_bytes')
+            and all(entry.get(key) == identity[key] for key in ('expected_md5', 'expected_bytes'))
+        ):
+            raise ValueError('Ambiguous ENA FASTQ file identity for {}.'.format(filename))
+        entry['sources'].append(source)
+    return list(entries.values())
 
 
 def _resolve_ena_file_report(sra_stat, args, force_refresh=False):
@@ -1151,6 +1160,19 @@ def _resolve_ena_file_report(sra_stat, args, force_refresh=False):
         return None
     sra_stat[cache_key] = report
     return report
+
+
+def resolve_ena_sra_and_original_fastqs(sra_stat, args, force_refresh=False):
+    report = _resolve_ena_file_report(sra_stat, args, force_refresh=force_refresh)
+    if not isinstance(report, dict):
+        return ''
+    fastqs = _build_ena_original_fastq_entries(report.get('fastq_urls', []), report.get('fastq_integrity'))
+    if fastqs:
+        sra_stat['ena_public_original_fastqs'] = fastqs
+    else:
+        sra_stat.pop('ena_public_original_fastqs', None)
+    urls = report.get('sra_urls', [])
+    return normalize_sra_download_url('ENA', urls[0], run_accession=sra_stat['sra_id']) if urls else ''
 
 
 def resolve_sra_download_sources(metadata, sra_stat, args, force_refresh_dynamic=False):
@@ -1180,38 +1202,9 @@ def resolve_sra_download_sources(metadata, sra_stat, args, force_refresh_dynamic
             sra_sources['NCBI'] = ncbi_link
     experiment_accession = _get_metadata_text_cell(metadata, ind_sra, 'experiment')
     if bool(getattr(args, 'ena', False)):
-        ena_report = _resolve_ena_file_report(
-            sra_stat=sra_stat,
-            args=args,
-            force_refresh=force_refresh_dynamic,
-        )
-        ena_link = ''
-        if isinstance(ena_report, dict):
-            sra_urls = ena_report.get('sra_urls', [])
-            fastq_entries = _build_ena_original_fastq_entries(
-                ena_report.get('fastq_urls', []), ena_report.get('fastq_integrity'),
-            )
-            if len(fastq_entries) > 0:
-                sra_stat['ena_public_original_fastqs'] = fastq_entries
-            else:
-                sra_stat.pop('ena_public_original_fastqs', None)
-            if len(sra_urls) > 0:
-                ena_link = normalize_sra_download_url(
-                    source_name='ENA',
-                    source_url=sra_urls[0],
-                    run_accession=sra_id,
-                )
-                _set_metadata_text_cell(metadata, ind_sra, ENA_SRA_LINK_COLUMN, ena_link)
-        if ena_link == '':
-            _set_metadata_text_cell(metadata, ind_sra, ENA_SRA_LINK_COLUMN, '')
-            if 'ena_public_original_fastqs' in sra_stat:
-                print(
-                    'ENA provides original FASTQ files but no SRA file for {}.'.format(sra_id),
-                    flush=True,
-                )
-            else:
-                sys.stderr.write('{} is empty and will be skipped.\n'.format(ENA_SRA_LINK_COLUMN))
-        else:
+        ena_link = resolve_ena_sra_and_original_fastqs(sra_stat, args, force_refresh_dynamic)
+        _set_metadata_text_cell(metadata, ind_sra, ENA_SRA_LINK_COLUMN, ena_link)
+        if ena_link:
             sra_sources['ENA'] = ena_link
     if bool(getattr(args, 'ddbj', False)):
         ddbj_link = _resolve_cached_sra_download_source_url(
@@ -2001,8 +1994,19 @@ def download_file_from_candidate_sources(
     args,
     artifact_label,
     resume_existing=False,
+    same_file=False,
+    validate_download=None,
 ):
     pending_sources = list(source_candidates)
+    integrity_error = None
+    # Without a common verified identity, retain each partial with its own
+    # source. In particular, another host must never append to that partial.
+    source_partials = {}
+    if resume_existing and not same_file and len(pending_sources) > 1:
+        for source in pending_sources:
+            url = source['url']
+            key = hashlib.sha256(url.encode()).hexdigest()[:24]
+            source_partials[url] = os.fspath(output_path) + '.source-' + key
     wait_reported_for = None
     wait_started_at = time.monotonic()
     wait_timeout = resolve_positive_timeout_seconds(
@@ -2024,11 +2028,12 @@ def download_file_from_candidate_sources(
                     deferred_sources.append(source)
                     continue
                 try:
+                    source_path = source_partials.get(source_url, output_path)
                     download_kwargs = dict(
                         sra_id=sra_id,
                         sra_source_name=source_name,
                         source_url_original=source_url,
-                        output_path=output_path,
+                        output_path=source_path,
                         args=args,
                         artifact_label=artifact_label,
                     )
@@ -2048,8 +2053,25 @@ def download_file_from_candidate_sources(
                     )
                     is_downloaded = False
             if is_downloaded:
+                if validate_download is not None:
+                    try:
+                        validate_download(source_path)
+                    except FastqDownloadIntegrityError as exc:
+                        integrity_error = exc
+                        os.unlink(source_path)
+                        sys.stderr.write('Integrity check failed for {} from {}: {}\n'.format(
+                            sra_id, source_name, exc,
+                        ))
+                        continue
+                if source_partials:
+                    os.replace(source_path, output_path)
+                    for partial in source_partials.values():
+                        if os.path.lexists(partial):
+                            os.unlink(partial)
                 return True
         if len(deferred_sources) == 0:
+            if integrity_error is not None:
+                raise integrity_error
             return False
         deferred_source_names = tuple(source['source_name'] for source in deferred_sources)
         if deferred_source_names != wait_reported_for:
@@ -2089,9 +2111,20 @@ def download_sra_from_source(sra_id, sra_source_name, source_url_original, path_
 
 def download_verified_original_fastq(sra_id, entry, output_path, args):
     validate_integrity_metadata(entry)
+    expected_size = entry.get('expected_bytes')
+    expected_md5 = entry.get('expected_md5')
+    same_file = expected_size is not None and expected_md5 is not None
+    if same_file:
+        # Bind even single-source partials to the promised content. A later
+        # invocation can then use a different mirror of that exact file.
+        transfer_path = f'{output_path}.expected-{expected_md5}-{expected_size}'
+    elif len(entry['sources']) == 1:
+        source_key = hashlib.sha256(entry['sources'][0]['url'].encode()).hexdigest()[:24]
+        transfer_path = f'{output_path}.source-{source_key}'
+    else:
+        transfer_path = output_path
     if os.path.lexists(output_path):
         current_size = _assert_regular_owned_resume_payload(output_path)
-        expected_size = entry.get('expected_bytes')
         if expected_size is not None and current_size == expected_size:
             try:
                 validate_original_fastq_download(output_path, entry)
@@ -2104,23 +2137,27 @@ def download_verified_original_fastq(sra_id, entry, output_path, args):
                 os.remove(output_path)
         elif expected_size is None or current_size > expected_size:
             os.remove(output_path)
-        elif current_size:
-            print(
-                'Resuming original FASTQ for {} at byte {:,}.'.format(sra_id, current_size),
-                flush=True,
-            )
+
+    def validate(path):
+        validate_original_fastq_download(path, entry)
+
+    check_mirrors = len(entry['sources']) > 1
     for attempt in range(2):
-        if not download_file_from_candidate_sources(
-            sra_id=sra_id, source_candidates=entry['sources'], output_path=output_path,
-            args=args, artifact_label='Original FASTQ file', resume_existing=True,
-        ):
-            raise FileNotFoundError('Original FASTQ download failed for {}.'.format(sra_id))
         try:
-            validate_original_fastq_download(output_path, entry)
+            if not download_file_from_candidate_sources(
+                sra_id=sra_id, source_candidates=entry['sources'], output_path=transfer_path,
+                args=args, artifact_label='Original FASTQ file', resume_existing=True,
+                same_file=same_file, validate_download=validate if check_mirrors else None,
+            ):
+                raise FileNotFoundError('Original FASTQ download failed for {}.'.format(sra_id))
+            if not check_mirrors:
+                validate(transfer_path)
+            if transfer_path != output_path:
+                os.replace(transfer_path, output_path)
             return
         except FastqDownloadIntegrityError:
-            if os.path.exists(output_path):
-                os.remove(output_path)
+            if os.path.lexists(transfer_path):
+                os.unlink(transfer_path)
             if attempt:
                 raise
             sys.stderr.write('Original FASTQ integrity failed for {}; retrying the transfer once.\n'.format(sra_id))
@@ -2135,6 +2172,16 @@ def _publish_verified_original_fastq(resume_path, output_path):
         # Keep the verified scratch copy until all mates have been published.
         with atomic_output_path(output_path) as temporary_path:
             shutil.copyfile(resume_path, temporary_path)
+
+
+def original_fastq_identity(assigned_fastqs):
+    files = []
+    for entry, suffix in assigned_fastqs:
+        checksum = entry.get('expected_md5')
+        size = entry.get('expected_bytes')
+        locations = [] if checksum and size else sorted({source['url'] for source in entry['sources']})
+        files.append((suffix, size, checksum, locations))
+    return hashlib.sha256(json.dumps(files, separators=(',', ':')).encode()).hexdigest()
 
 
 def download_public_original_fastq_files(
@@ -2169,6 +2216,10 @@ def download_public_original_fastq_files(
         )
     except Exception as exc:
         sys.stderr.write('Failed to assign public original FASTQ files for {}: {}\n'.format(sra_id, exc))
+        return None
+    identity = original_fastq_identity(assigned_fastqs)
+    if sra_stat.get('original_fastq_identity', identity) != identity:
+        sys.stderr.write('Original FASTQ identity changed since the first extraction for {}.\n'.format(sra_id))
         return None
     start, end = normalize_requested_spot_range(start=start, end=end)
     created_paths = []
@@ -2216,13 +2267,36 @@ def download_public_original_fastq_files(
             ),
             flush=True,
         )
+        sra_stat['original_fastq_identity'] = identity
         return RunFileState(work_dir=work_dir)
     except Exception as exc:
         sys.stderr.write('Public original FASTQ fallback failed for {}: {}\n'.format(sra_id, exc))
         return None
 
 
+def read_format_fallback_allowed(args, sra_stat):
+    return bool(getattr(args, 'allow_read_format_fallback', False)) and not sra_stat.get('read_format_locked')
+
+
+def full_quality_sra_candidates(sources):
+    candidates = build_sra_source_candidates(sources)
+    kept = []
+    for candidate in candidates:
+        try:
+            path = urllib.parse.urlsplit(candidate['url']).path.lower()
+        except ValueError:
+            continue
+        if re.search(r'/(?:sralite|litesra)/|[.](?:sralite|lite)(?:[.]\d+)?$', path):
+            continue
+        kept.append(candidate)
+    return kept
+
+
 def download_sra(metadata, sra_stat, args, work_dir, overwrite=False):
+    selected = sra_stat.get('public_read_format') or getattr(args, 'read_source_format', 'auto')
+    if selected == 'fastq' and not overwrite:
+        sra_stat['public_read_format'] = 'fastq'
+        return 'original-fastq'
     path_downloaded_sra = os.path.join(work_dir, sra_stat['sra_id'] + '.sra')
     if os.path.exists(path_downloaded_sra):
         if not os.path.isfile(path_downloaded_sra):
@@ -2239,6 +2313,7 @@ def download_sra(metadata, sra_stat, args, work_dir, overwrite=False):
                 print('New sra file will be downloaded.')
                 os.remove(path_downloaded_sra)
             else:
+                sra_stat['public_read_format'] = 'sra'
                 return None
     else:
         print('Previously-downloaded sra file was not detected. New sra file will be downloaded.')
@@ -2256,7 +2331,8 @@ def download_sra(metadata, sra_stat, args, work_dir, overwrite=False):
         )
         if len(sra_sources)==0:
             print('No source URL is available. Check whether enabled download sources are properly set.')
-        source_candidates = build_sra_source_candidates(sra_sources)
+        source_candidates = full_quality_sra_candidates(sra_sources)
+        sra_stat['attempted_sra_archive'] = bool(source_candidates) or selected == 'sra' or overwrite
         is_sra_download_completed = download_file_from_candidate_sources(
             sra_id=sra_id,
             source_candidates=source_candidates,
@@ -2279,8 +2355,9 @@ def download_sra(metadata, sra_stat, args, work_dir, overwrite=False):
                     args=args,
                     force_refresh_dynamic=True,
                 )
-                refreshed_candidates = build_sra_source_candidates(refreshed_sources)
+                refreshed_candidates = full_quality_sra_candidates(refreshed_sources)
                 if refreshed_candidates != source_candidates:
+                    sra_stat['attempted_sra_archive'] |= bool(refreshed_candidates)
                     print(
                         'Refreshing accession-derived SRA URLs for {} after initial source exhaustion.'.format(sra_id),
                         flush=True,
@@ -2292,26 +2369,47 @@ def download_sra(metadata, sra_stat, args, work_dir, overwrite=False):
                         args=args,
                         artifact_label='SRA file',
                     )
-            if not is_sra_download_completed:
-                sys.stderr.write("Exhausted all sources of download.\n")
-        else:
+        if is_sra_download_completed:
             if not os.path.exists(path_downloaded_sra):
                 raise FileNotFoundError('SRA file download failed: ' + sra_stat['sra_id'])
-            sra_stat.pop('_use_original_fastq_fallback', None)
+            sra_stat['public_read_format'] = 'sra'
             return
-        if len(sra_stat.get('ena_public_original_fastqs', [])) > 0:
-            sra_stat['_use_original_fastq_fallback'] = True
-            print(
-                'Proceeding with ENA original FASTQ fallback for {} because no SRA file is available.'.format(
-                    sra_id
-                ),
-                flush=True,
-            )
+        if not overwrite and (
+            (selected == 'auto' and not sra_stat['attempted_sra_archive']
+             and sra_stat.get('ena_public_original_fastqs'))
+            or read_format_fallback_allowed(args, sra_stat)
+        ):
+            sra_stat['public_read_format'] = 'fastq'
+            print('Selecting original FASTQ for {}.'.format(sra_id), flush=True)
             return 'original-fastq'
-    err_txt = 'SRA file download failed for {}. Expected PATH: {}. '
-    err_txt += 'Configured download sources were exhausted.'
-    if not os.path.exists(path_downloaded_sra):
-        raise FileNotFoundError(err_txt.format(sra_stat['sra_id'], path_downloaded_sra))
+    raise FileNotFoundError(
+        'SRA file download failed for {}. Expected PATH: {}. Configured download sources were exhausted.'.format(
+            sra_stat['sra_id'], path_downloaded_sra,
+        )
+    )
+
+
+def download_selected_original_fastqs(sra_stat, args, start, end):
+    if not sra_stat.get('ena_public_original_fastqs') and getattr(args, 'ena', False):
+        resolve_ena_sra_and_original_fastqs(sra_stat, args)
+    listed = sra_stat.get('ena_public_original_fastqs') or None
+    state = download_public_original_fastq_files(
+        sra_stat=sra_stat, args=args, start=start, end=end, public_original_fastqs=listed,
+        source_description='ENA filereport' if listed else 'Trace XML',
+    )
+    if state is not None:
+        sra_stat['public_read_format'] = 'fastq'
+    return state
+
+
+def retry_original_fastq_as_sra(metadata, sra_stat, args):
+    if not read_format_fallback_allowed(args, sra_stat) or sra_stat.get('attempted_sra_archive'):
+        raise FileNotFoundError('Original FASTQ download failed for {}.'.format(sra_stat['sra_id']))
+    sra_stat['public_read_format'] = 'sra'
+    print('Switching {} from original FASTQ to SRA.'.format(sra_stat['sra_id']), flush=True)
+    download_sra(metadata, sra_stat, clone_namespace(args, allow_read_format_fallback=False),
+                 sra_stat['getfastq_sra_dir'])
+
 
 def prefetch_run_directory(args, run):
     return safe_join_component(args.prefetch_dir, run, label='Prefetched run', check_alias=False)
@@ -2352,16 +2450,27 @@ def read_prefetched_run(args, run):
         ) from exc
 
 
+def check_prefetched_read_format(args, paths, run):
+    requested = getattr(args, 'read_source_format', 'auto')
+    actual = 'sra' if paths[0].endswith('.sra') else 'fastq'
+    if requested not in ('auto', actual) and not getattr(args, 'allow_read_format_fallback', False):
+        raise ValueError(
+            'Prefetched reads for {} are {}; {} was requested. Prefetch again with --redo yes or use another cache.'
+            .format(run, actual, requested)
+        )
+
+
 def prefetch_public_run(args, run_metadata, run):
     sra_stat = get_sra_stat(run, run_metadata)
     directory = prefetch_run_directory(args, run)
     with acquire_exclusive_lock(resolve_getfastq_run_lock_path(args, run), lock_label='prefetch ' + run):
         try:
-            read_prefetched_run(args, run)
+            paths, _ = read_prefetched_run(args, run)
         except ValueError:
             pass
         else:
             if not args.redo:
+                check_prefetched_read_format(args, paths, run)
                 print('Reusing prefetched reads for {}.'.format(run), flush=True)
                 return
         _assert_private_resume_directory(directory)
@@ -2375,22 +2484,14 @@ def prefetch_public_run(args, run_metadata, run):
         elif os.path.lexists(archive):
             prefetched_file_identity(archive)
         sra_stat['getfastq_sra_dir'] = directory
-        try:
-            source = download_sra(run_metadata, sra_stat, args, work_dir=directory)
-        except FileNotFoundError:
-            source = 'original-fastq'
+        source = download_sra(run_metadata, sra_stat, args, work_dir=directory)
+        names = [run + '.sra']
         if source == 'original-fastq':
-            listed_fastqs = sra_stat.get('ena_public_original_fastqs') or None
-            state = download_public_original_fastq_files(
-                sra_stat, args, start=1, end=sra_stat['total_spot'],
-                public_original_fastqs=listed_fastqs,
-                source_description='ENA filereport' if listed_fastqs else 'Trace XML',
-            )
+            state = download_selected_original_fastqs(sra_stat, args, 1, sra_stat['total_spot'])
             if state is None:
-                raise RuntimeError('Archive sources and original FASTQ prefetch failed for {}.'.format(run))
-            names = state.files & prefetched_fastq_names(run)
-        else:
-            names = [run + '.sra']
+                retry_original_fastq_as_sra(run_metadata, sra_stat, args)
+            else:
+                names = state.files & prefetched_fastq_names(run)
         record = {'schema': 1, 'files': {
             name: prefetched_file_identity(os.path.join(directory, name)) for name in names
         }}
@@ -3789,10 +3890,12 @@ def run_fasterq_dump_with_retry(fasterq_dump_command, path_downloaded_sra, metad
             prefix='Command',
         )
 
-    if getattr(args, 'read_stage', 'all') == 'process':
-        raise RuntimeError('fasterq-dump failed for prefetched SRA {}; inspect the error before refreshing the cache.'.format(
-            sra_stat['sra_id'],
-        ))
+    if getattr(args, 'read_stage', 'all') == 'process' or sra_stat.get('read_format_locked'):
+        raise RuntimeError(
+            'fasterq-dump failed for the bound SRA input {}; inspect the error before restarting the run.'.format(
+                sra_stat['sra_id'],
+            )
+        )
     sys.stderr.write("fasterq-dump did not finish safely. Removing the cached SRA file and retrying once.\n")
     remove_raw_fastq_artifacts(sra_stat=sra_stat)
     remove_sra_path(path_downloaded_sra)
@@ -3993,6 +4096,7 @@ def run_fasterq_dump(sra_stat, args, metadata, start, end, return_files=False, r
     if processing_prefetch:
         run = sra_stat['sra_id']
         prefetched, identities = read_prefetched_run(args, run)
+        check_prefetched_read_format(args, prefetched, run)
         expected = getattr(args, '_prefetched_inputs', {}).get(run)
         if expected is not None and identities != expected:
             raise ValueError('Prefetched reads changed during processing for {}; rerun the process stage.'.format(run))
@@ -4000,11 +4104,11 @@ def run_fasterq_dump(sra_stat, args, metadata, start, end, return_files=False, r
             path_downloaded_sra = prefetched[0]
         else:
             prefetched_fastqs = prefetched
-    ena_original_fastqs = sra_stat.get('ena_public_original_fastqs')
-    should_use_prelisted_fastqs = bool(
-        (not os.path.isfile(path_downloaded_sra))
-        and isinstance(ena_original_fastqs, list)
-        and (len(ena_original_fastqs) > 0)
+    format_selected = sra_stat.get('public_read_format')
+    use_original_fastqs = not processing_prefetch and (
+        format_selected == 'fastq'
+        or (format_selected is None and not os.path.isfile(path_downloaded_sra)
+            and sra_stat.get('ena_public_original_fastqs'))
     )
     is_partial_range = not is_full_requested_spot_range(sra_stat=sra_stat, start=start, end=end)
     supports_spot_range = resolve_fasterq_spot_range_support(args)
@@ -4019,11 +4123,6 @@ def run_fasterq_dump(sra_stat, args, metadata, start, end, return_files=False, r
         txt = 'fasterq-dump spot-range flags (-N/-X) are not supported by this version. '
         txt += 'Dumping full run and trimming FASTQ to requested range.'
         print(txt, flush=True)
-        if not (should_use_prelisted_fastqs or prefetched_fastqs):
-            guard_fasterq_full_dump_disk_space(
-                sra_stat=sra_stat,
-                size_check=size_check,
-            )
     fasterq_dump_command = build_fasterq_dump_command(
         args=args,
         sra_stat=sra_stat,
@@ -4033,26 +4132,16 @@ def run_fasterq_dump(sra_stat, args, metadata, start, end, return_files=False, r
         end=command_end,
     )
     print('Total sampled bases:', "{:,}".format(sra_stat['spot_length'] * requested_spots), 'bp')
-    used_original_fastq_fallback = False
+    run_file_state = None
     if prefetched_fastqs:
         run_file_state = stage_prefetched_fastqs(prefetched_fastqs, sra_stat, args, start, end)
-        used_original_fastq_fallback = True
-    elif should_use_prelisted_fastqs:
-        run_file_state = download_public_original_fastq_files(
-            sra_stat=sra_stat,
-            args=args,
-            start=start,
-            end=end,
-            public_original_fastqs=ena_original_fastqs,
-            source_description='ENA filereport',
-        )
-        if not isinstance(run_file_state, RunFileState):
-            raise FileNotFoundError(
-                'ENA original FASTQ fallback failed for {}.'.format(sra_stat['sra_id'])
-            )
-        fqd_out = None
-        used_original_fastq_fallback = True
-    else:
+    elif use_original_fastqs:
+        run_file_state = download_selected_original_fastqs(sra_stat, args, start, end)
+        if run_file_state is None:
+            retry_original_fastq_as_sra(metadata, sra_stat, args)
+    if run_file_state is None:
+        if trim_after_dump:
+            guard_fasterq_full_dump_disk_space(sra_stat=sra_stat, size_check=size_check)
         try:
             fqd_out = run_fasterq_dump_with_retry(
                 fasterq_dump_command=fasterq_dump_command,
@@ -4061,21 +4150,17 @@ def run_fasterq_dump(sra_stat, args, metadata, start, end, return_files=False, r
                 sra_stat=sra_stat,
                 args=args,
             )
-        except RuntimeError:
-            if processing_prefetch:
+        except (FileNotFoundError, RuntimeError):
+            if processing_prefetch or use_original_fastqs or not read_format_fallback_allowed(args, sra_stat):
                 raise
-            run_file_state = download_public_original_fastq_files(
-                sra_stat=sra_stat,
-                args=args,
-                start=start,
-                end=end,
-                public_original_fastqs=ena_original_fastqs,
-                source_description='ENA filereport' if ena_original_fastqs else 'Trace XML',
-            )
-            if not isinstance(run_file_state, RunFileState):
+            run_file_state = download_selected_original_fastqs(sra_stat, args, start, end)
+            if run_file_state is None:
                 raise
-            fqd_out = None
-            used_original_fastq_fallback = True
+        else:
+            sra_stat['public_read_format'] = 'sra'
+    else:
+        sra_stat['public_read_format'] = 'fastq'
+    used_original_fastq_fallback = run_file_state is not None
     if used_original_fastq_fallback:
         set_current_intermediate_extension(sra_stat, '.fastq.gz')
         written_spots = None
@@ -6590,6 +6675,10 @@ def write_getfastq_run_state(args, sra_stat, g, run_metadata, phase, full_valida
     }
     if sampling.random_sampling(args, run_metadata.df.loc[ind_sra]):
         payload['sampling_manifest_sha256'] = sampling.manifest_digest(sra_stat['getfastq_sra_dir'])
+    if 'public_read_format' in sra_stat:
+        payload['public_read_format'] = sra_stat['public_read_format']
+    if 'original_fastq_identity' in sra_stat:
+        payload['original_fastq_identity'] = sra_stat['original_fastq_identity']
     _atomic_write_json(payload, get_getfastq_run_state_path(sra_stat['getfastq_sra_dir']))
     return payload
 
@@ -6620,6 +6709,13 @@ def _validate_published_getfastq_resume_state(args, sra_stat, g, run_metadata, s
         raise ValueError('resume-state run or layout differs')
     if state.get('fingerprint') != build_getfastq_run_fingerprint(args, sra_stat, g, run_metadata):
         raise ValueError('getfastq options, target size, or run metadata changed')
+    selected_format = state.get('public_read_format')
+    requested_format = getattr(args, 'read_source_format', 'auto')
+    if (
+        selected_format is not None and requested_format not in ('auto', selected_format)
+        and not getattr(args, 'allow_read_format_fallback', False)
+    ):
+        raise ValueError('getfastq resume state uses a different public read format')
     phase = state.get('phase')
     if phase == GETFASTQ_PHASE_SECOND_ROUND_IN_PROGRESS:
         raise ValueError('the previous 2nd round did not complete')
@@ -6691,6 +6787,17 @@ def inspect_getfastq_resume_output(args, sra_stat, g, run_metadata):
                 full_validation=False,
             )
             print('Adopted validated legacy getfastq output for resume: {}'.format(sra_stat['sra_id']))
+        selected_format = state.get('public_read_format')
+        if selected_format is not None:
+            if selected_format not in ('fastq', 'sra'):
+                raise ValueError('Invalid public read format in the getfastq resume state')
+            sra_stat['public_read_format'] = selected_format
+            sra_stat['read_format_locked'] = True
+        original_identity = state.get('original_fastq_identity')
+        if original_identity is not None:
+            if not isinstance(original_identity, str) or re.fullmatch(r'[0-9a-f]{64}', original_identity) is None:
+                raise ValueError('Invalid original FASTQ identity in the getfastq resume state')
+            sra_stat['original_fastq_identity'] = original_identity
         return {
             'phase': phase,
             'stats_row': validated['stats_row'],
@@ -8441,9 +8548,11 @@ def getfastq_main(args):
     metadata = ensure_contam_filter_metadata_rank_taxids(metadata, runtime_args)
     metadata = check_metadata_validity(metadata)
     if read_stage == 'process':
-        runtime_args._prefetched_inputs = {
-            run: read_prefetched_run(runtime_args, run)[1] for _, run in public_archive_runs(metadata)
-        }
+        runtime_args._prefetched_inputs = {}
+        for _, run in public_archive_runs(metadata):
+            paths, identities = read_prefetched_run(runtime_args, run)
+            check_prefetched_read_format(runtime_args, paths, run)
+            runtime_args._prefetched_inputs[run] = identities
     g = initialize_global_params(runtime_args, metadata)
     metadata = initialize_columns(metadata, g)
     remove_stale_getfastq_completion_manifest(runtime_args)

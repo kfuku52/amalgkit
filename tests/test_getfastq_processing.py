@@ -1378,6 +1378,7 @@ class TestSraRecovery:
             'layout': 'paired',
         }
         args = self._args_for_fasterq_dump()
+        args.allow_read_format_fallback = True
         run_calls = {'count': 0}
 
         def fake_run(cmd, stdout=None, stderr=None):
@@ -1429,6 +1430,7 @@ class TestSraRecovery:
             'total_spot': 10,
         }
         args = self._args_for_fasterq_dump()
+        args.allow_read_format_fallback = True
         args.sra_download_method = 'urllib'
 
         def fail_retry(**_kwargs):

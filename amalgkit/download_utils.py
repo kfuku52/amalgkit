@@ -1,5 +1,6 @@
 import errno
 import hashlib
+import io
 import json
 import math
 import os
@@ -39,6 +40,25 @@ _NCBI_TAXONOMY_INIT_LOCK = threading.Lock()
 # Compatibility aliases for callers that imported these private names.
 _ETE_NCBITAXA_THREAD_LOCAL = _NCBI_TAXONOMY_THREAD_LOCAL
 _ETE_NCBITAXA_INIT_LOCK = _NCBI_TAXONOMY_INIT_LOCK
+
+
+class HashingInput(io.RawIOBase):
+    """Update the requested digests over the compressed bytes consumed."""
+
+    def __init__(self, source, *digests):
+        self.source = source
+        self.digests = digests
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        size = self.source.readinto(buffer)
+        if size:
+            chunk = memoryview(buffer)[:size]
+            for digest in self.digests:
+                digest.update(chunk)
+        return size
 
 
 def _get_thread_local_ncbi_taxonomy_cache():

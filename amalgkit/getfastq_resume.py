@@ -97,6 +97,9 @@ def build_getfastq_run_fingerprint(
             if name in run_metadata.df.columns
         },
     }
+    preferred_format = getattr(args, "read_source_format", "auto")
+    if preferred_format != "auto":
+        payload["preferred_public_read_format"] = preferred_format
     prefetched_inputs = getattr(args, "_prefetched_inputs", {}).get(sra_stat["sra_id"])
     if prefetched_inputs is not None:
         payload["prefetched_inputs"] = prefetched_inputs
