@@ -5,6 +5,13 @@ Releases provide generated notes only for tagged releases. Patch-only updates
 remain on the default branch and are recorded below; consult this file rather
 than the Releases page for those changes.
 
+### 0.16.114 - 2026-11-25
+
+- Resume original FASTQ transfers across mirrors with the same reported size
+  and MD5. Require explicit permission to switch between original FASTQ and
+  full-quality SRA archives after a failure.
+- Verify compressed FASTQ checksums and gzip integrity in a single file pass.
+
 ### 0.16.113 - 2026-11-25
 
 - Fetch separate GSA FASTQs for one run concurrently within the existing
