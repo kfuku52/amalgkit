@@ -248,6 +248,10 @@ def build_parser(command_handlers, command_names, version, prog=None):
 
     pge_help = 'Retrieving fastq files. See `amalgkit getfastq -h`'
     pge = subparsers.add_parser('getfastq', help=pge_help, parents=[pp_out, pp_meta, pp_threads, pp_internal_jobs, pp_cpu_budget, pp_redo, pp_batch, pp_download])
+    pge.add_argument('--read_stage', choices=['all', 'prefetch', 'process'], default='all',
+                     help='Prefetch public reads without preprocessing, or process previously prefetched reads.')
+    pge.add_argument('--prefetch_dir', metavar='PATH',
+                     help='Shared raw-read cache required for prefetch and process stages.')
     pge.add_argument('--rebind_resume_from', metavar='PATH',
                      help='Verify copied final FASTQs against the original AMALGKIT output directory and '
                           'update their resume snapshots for --out_dir. Use the original run selection and settings.')

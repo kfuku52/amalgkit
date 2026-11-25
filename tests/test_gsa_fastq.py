@@ -261,3 +261,19 @@ def test_same_size_read_counts_do_not_hide_changed_input_contents(tmp_path):
     assert initial['total_spots'] == updated['total_spots']
     assert initial['total_bases'] == updated['total_bases']
     assert initial['gsa_input_fingerprint'] != updated['gsa_input_fingerprint']
+
+
+def test_staged_gsa_cache_is_reused_without_recovery_in_process_mode(tmp_path):
+    row = manifest_row(False)
+    payloads = payloads_for_row(row)
+    calls = []
+    args = SimpleNamespace(out_dir=str(tmp_path / 'prefetch'), prefetch_dir=str(tmp_path / 'raw'))
+    download = downloader(payloads, calls)
+    expected = gsa_fastq.prepare_run(args, row, download)
+    args.out_dir = str(tmp_path / 'process')
+    assert gsa_fastq.prepare_run(args, row, download, cache_only=True) == expected
+    path = Path(gsa_fastq.cache_directory(args, row)) / next(iter(payloads))
+    path.write_bytes(b'changed')
+    with pytest.raises(ValueError, match='must be prefetched again'):
+        gsa_fastq.prepare_run(args, row, download, cache_only=True)
+    assert len(calls) == 1

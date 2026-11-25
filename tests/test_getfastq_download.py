@@ -1813,3 +1813,81 @@ def test_gsa_retries_shorter_ranges_and_binds_etag(tmp_path, monkeypatch, change
     assert ranges[:4] == [(2, len(payload) - 1)] * 4
     assert ranges[4][0] == 2 and ranges[4][1] < ranges[0][1]
     assert output.read_bytes() == (payload[:2] if changed_etag else payload)
+
+
+@pytest.mark.parametrize('original', [False, True])
+def test_staged_reads_survive_a_different_processing_workspace(tmp_path, monkeypatch, original):
+    from hashlib import md5
+
+    run = 'SRR001'
+    raw = tmp_path / 'raw'
+    raw.mkdir(mode=0o700)
+    work = tmp_path / 'process'
+    work.mkdir()
+    args = TestRunFasterqDumpOutputValidation._args_for_fasterq_dump()
+    args.prefetch_dir = str(raw)
+    args.read_stage = 'prefetch'
+    args.redo = False
+    metadata = TestRunFasterqDumpOutputValidation._metadata_for_extraction(run)
+    metadata.df['lib_layout'] = 'single'
+    metadata.df['total_spots'] = 1
+    metadata.df['spot_length'] = 30
+    metadata.df['total_bases'] = 30
+    fastq = b'@read\\n' + b'A' * 30 + b'\\n+\\n' + b'I' * 30 + b'\\n'
+    payload = gzip.compress(fastq)
+    calls = []
+
+    def fetch_archive(_metadata, stats, _args, work_dir):
+        calls.append(run)
+        if original:
+            stats['ena_public_original_fastqs'] = [{
+                'filename': run + '.fastq.gz',
+                'expected_bytes': len(payload),
+                'expected_md5': md5(payload).hexdigest(),
+                'sources': [{'source_name': 'ENA', 'url': 'https://ftp.sra.ebi.ac.uk/reads'}],
+            }]
+            return 'original-fastq'
+        (Path(work_dir) / (run + '.sra')).write_bytes(b'fixture SRA archive')
+
+    def fetch_fastq(**kwargs):
+        Path(kwargs['output_path']).write_bytes(payload)
+        return True
+
+    monkeypatch.setattr(getfastq, 'download_sra', fetch_archive)
+    monkeypatch.setattr(getfastq, 'download_file_from_candidate_sources', fetch_fastq)
+    getfastq.prefetch_public_run(args, metadata, run)
+    getfastq.prefetch_public_run(args, metadata, run)
+    assert calls == [run]
+
+    def reject_network(*args, **kwargs):
+        pytest.fail('Process mode attempted a raw read download')
+
+    def extract(command, *_args, **_kwargs):
+        assert not original
+        assert Path(command[-1]) == raw / run / (run + '.sra')
+        (work / (run + '.fastq')).write_bytes(fastq)
+        result = subprocess.CompletedProcess(command, 0, b'', b'')
+        return result, '', ''
+
+    monkeypatch.setattr(getfastq, 'download_sra', reject_network)
+    monkeypatch.setattr(getfastq, 'download_public_original_fastq_files', reject_network)
+    monkeypatch.setattr(getfastq, 'execute_fasterq_dump_command', extract)
+    monkeypatch.setattr(getfastq, 'should_compress_fasterq_output_before_filters', lambda _: False)
+    args.read_stage = 'process'
+    status = getfastq.get_sra_stat(run, metadata)
+    status['getfastq_sra_dir'] = str(work)
+    _, _, state = getfastq.run_fasterq_dump(status, args, metadata, 1, 1, return_file_state=True)
+    fastq_name = run + ('.fastq.gz' if original else '.fastq')
+    assert fastq_name in state.files
+    assert (gzip.decompress((work / fastq_name).read_bytes()) if original
+            else (work / fastq_name).read_bytes()) == fastq
+
+    paths, identities = getfastq.read_prefetched_run(args, run)
+    cache_path = Path(paths[0])
+    args._prefetched_inputs = {run: identities}
+    before = getfastq.build_getfastq_run_fingerprint(args, status, {'num_bp_per_sra': 30}, metadata)
+    del args._prefetched_inputs[run]
+    assert getfastq.build_getfastq_run_fingerprint(args, status, {'num_bp_per_sra': 30}, metadata) != before
+    cache_path.write_bytes(b'amended')
+    with pytest.raises(ValueError, match='Prefetched reads missing or invalid'):
+        getfastq.run_fasterq_dump(status, args, metadata, 1, 1)

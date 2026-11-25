@@ -1328,7 +1328,8 @@ def _assert_private_resume_directory(path):
     st = os.lstat(path)
     if not stat.S_ISDIR(st.st_mode):
         raise NotADirectoryError('FASTQ resume path is not a directory: {}'.format(path))
-    if st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode) != 0o700:
+    # Shared HPC parents may pass their setgid bit to private subdirectories.
+    if st.st_uid != os.geteuid() or (stat.S_IMODE(st.st_mode) & ~stat.S_ISGID) != 0o700:
         raise PermissionError('FASTQ resume directory ownership or mode is unsafe: {}'.format(path))
 
 
@@ -2311,6 +2312,130 @@ def download_sra(metadata, sra_stat, args, work_dir, overwrite=False):
     err_txt += 'Configured download sources were exhausted.'
     if not os.path.exists(path_downloaded_sra):
         raise FileNotFoundError(err_txt.format(sra_stat['sra_id'], path_downloaded_sra))
+
+def prefetch_run_directory(args, run):
+    return safe_join_component(args.prefetch_dir, run, label='Prefetched run', check_alias=False)
+
+
+def prefetched_file_identity(path):
+    info = os.stat(path, follow_symlinks=False)
+    if not stat.S_ISREG(info.st_mode) or info.st_size <= 0:
+        raise ValueError('Expected a nonempty prefetched file: {}'.format(path))
+    return [info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
+
+def prefetched_fastq_names(run):
+    return {run + suffix + '.fastq.gz' for suffix in ('', '_1', '_2')}
+
+
+def read_prefetched_run(args, run):
+    directory = prefetch_run_directory(args, run)
+    receipt = os.path.join(directory, 'prefetched.json')
+    try:
+        prefetched_file_identity(receipt)
+        with open(receipt) as handle:
+            record = json.load(handle)
+        if not isinstance(record, dict) or record.get('schema') != 1:
+            raise ValueError('Unsupported prefetch receipt')
+        files = record.get('files')
+        single = {run + '.fastq.gz'}
+        pair = prefetched_fastq_names(run) - single
+        if not isinstance(files, dict) or set(files) not in ({run + '.sra'}, single, pair, single | pair):
+            raise ValueError('Unexpected prefetched read layout')
+        paths = [os.path.join(directory, name) for name in sorted(files)]
+        if any(prefetched_file_identity(item) != files[os.path.basename(item)] for item in paths):
+            raise ValueError('Prefetched read identity changed')
+        return paths, files
+    except (OSError, ValueError) as exc:
+        raise ValueError(
+            'Prefetched reads missing or invalid for {}. Run getfastq --read_stage prefetch again.'.format(run)
+        ) from exc
+
+
+def prefetch_public_run(args, run_metadata, run):
+    sra_stat = get_sra_stat(run, run_metadata)
+    directory = prefetch_run_directory(args, run)
+    with acquire_exclusive_lock(resolve_getfastq_run_lock_path(args, run), lock_label='prefetch ' + run):
+        try:
+            read_prefetched_run(args, run)
+        except ValueError:
+            pass
+        else:
+            if not args.redo:
+                print('Reusing prefetched reads for {}.'.format(run), flush=True)
+                return
+        _assert_private_resume_directory(directory)
+        receipt = os.path.join(directory, 'prefetched.json')
+        archive = os.path.join(directory, run + '.sra')
+        if args.redo or os.path.lexists(receipt):
+            for name in [run + '.sra', *sorted(prefetched_fastq_names(run)), 'prefetched.json']:
+                item = os.path.join(directory, name)
+                if os.path.lexists(item):
+                    os.unlink(item)
+        elif os.path.lexists(archive):
+            prefetched_file_identity(archive)
+        sra_stat['getfastq_sra_dir'] = directory
+        try:
+            source = download_sra(run_metadata, sra_stat, args, work_dir=directory)
+        except FileNotFoundError:
+            source = 'original-fastq'
+        if source == 'original-fastq':
+            listed_fastqs = sra_stat.get('ena_public_original_fastqs') or None
+            state = download_public_original_fastq_files(
+                sra_stat, args, start=1, end=sra_stat['total_spot'],
+                public_original_fastqs=listed_fastqs,
+                source_description='ENA filereport' if listed_fastqs else 'Trace XML',
+            )
+            if state is None:
+                raise RuntimeError('Archive sources and original FASTQ prefetch failed for {}.'.format(run))
+            names = state.files & prefetched_fastq_names(run)
+        else:
+            names = [run + '.sra']
+        record = {'schema': 1, 'files': {
+            name: prefetched_file_identity(os.path.join(directory, name)) for name in names
+        }}
+        with atomic_output_path(receipt) as temporary:
+            with open(temporary, 'w') as handle:
+                json.dump(record, handle, sort_keys=True)
+        read_prefetched_run(args, run)
+        print('Prefetched reads for {}.'.format(run), flush=True)
+
+
+def public_archive_runs(metadata):
+    return [
+        (index, row['run']) for index, row in metadata.df.iterrows()
+        if not is_gsa_row(row) and not is_private_file_value(row.get('private_file', ''))
+    ]
+
+
+def prefetch_getfastq_inputs(args, metadata, jobs):
+    runs = public_archive_runs(metadata)
+    if not runs:
+        return
+    _, failures = run_tasks_with_optional_threads(
+        task_items=runs,
+        task_fn=lambda item: prefetch_public_run(
+            args, Metadata.from_DataFrame(metadata.df.loc[[item[0]]].copy()), item[1],
+        ),
+        max_workers=min(jobs, len(runs)),
+        stop_scheduling_on_failure=False,
+    )
+    if failures:
+        details = '; '.join('{}: {}'.format(item[1], error) for item, error in failures)
+        raise_task_failures(failures, 'Read prefetch failed: {}'.format(details))
+
+
+def stage_prefetched_fastqs(paths, sra_stat, args, start, end):
+    remove_raw_fastq_artifacts(sra_stat=sra_stat)
+    for source in paths:
+        dest = os.path.join(sra_stat['getfastq_sra_dir'], os.path.basename(source))
+        if is_full_requested_spot_range(sra_stat, start, end):
+            with atomic_output_path(dest) as temporary:
+                shutil.copyfile(source, temporary)
+        else:
+            run_seqkit_range_command(source, dest, start, end, args, 'Prefetched FASTQ spot-range trim with seqkit')
+    return RunFileState(work_dir=sra_stat['getfastq_sra_dir'])
+
 
 def check_getfastq_dependency(args):
     obsolete_pfd = getattr(args, 'obsolete_pfd', getattr(args, 'pfd', None))
@@ -3664,6 +3789,10 @@ def run_fasterq_dump_with_retry(fasterq_dump_command, path_downloaded_sra, metad
             prefix='Command',
         )
 
+    if getattr(args, 'read_stage', 'all') == 'process':
+        raise RuntimeError('fasterq-dump failed for prefetched SRA {}; inspect the error before refreshing the cache.'.format(
+            sra_stat['sra_id'],
+        ))
     sys.stderr.write("fasterq-dump did not finish safely. Removing the cached SRA file and retrying once.\n")
     remove_raw_fastq_artifacts(sra_stat=sra_stat)
     remove_sra_path(path_downloaded_sra)
@@ -3859,6 +3988,18 @@ def run_fasterq_dump(sra_stat, args, metadata, start, end, return_files=False, r
     requested_spots = calculate_requested_spots(start=start, end=end)
     if requested_spots <= 0:
         raise ValueError('Requested SRA spot range is empty: start={}, end={}'.format(start, end))
+    prefetched_fastqs = []
+    processing_prefetch = getattr(args, 'read_stage', 'all') == 'process'
+    if processing_prefetch:
+        run = sra_stat['sra_id']
+        prefetched, identities = read_prefetched_run(args, run)
+        expected = getattr(args, '_prefetched_inputs', {}).get(run)
+        if expected is not None and identities != expected:
+            raise ValueError('Prefetched reads changed during processing for {}; rerun the process stage.'.format(run))
+        if prefetched[0].endswith('.sra'):
+            path_downloaded_sra = prefetched[0]
+        else:
+            prefetched_fastqs = prefetched
     ena_original_fastqs = sra_stat.get('ena_public_original_fastqs')
     should_use_prelisted_fastqs = bool(
         (not os.path.isfile(path_downloaded_sra))
@@ -3878,7 +4019,7 @@ def run_fasterq_dump(sra_stat, args, metadata, start, end, return_files=False, r
         txt = 'fasterq-dump spot-range flags (-N/-X) are not supported by this version. '
         txt += 'Dumping full run and trimming FASTQ to requested range.'
         print(txt, flush=True)
-        if not should_use_prelisted_fastqs:
+        if not (should_use_prelisted_fastqs or prefetched_fastqs):
             guard_fasterq_full_dump_disk_space(
                 sra_stat=sra_stat,
                 size_check=size_check,
@@ -3893,7 +4034,10 @@ def run_fasterq_dump(sra_stat, args, metadata, start, end, return_files=False, r
     )
     print('Total sampled bases:', "{:,}".format(sra_stat['spot_length'] * requested_spots), 'bp')
     used_original_fastq_fallback = False
-    if should_use_prelisted_fastqs:
+    if prefetched_fastqs:
+        run_file_state = stage_prefetched_fastqs(prefetched_fastqs, sra_stat, args, start, end)
+        used_original_fastq_fallback = True
+    elif should_use_prelisted_fastqs:
         run_file_state = download_public_original_fastq_files(
             sra_stat=sra_stat,
             args=args,
@@ -3918,6 +4062,8 @@ def run_fasterq_dump(sra_stat, args, metadata, start, end, return_files=False, r
                 args=args,
             )
         except RuntimeError:
+            if processing_prefetch:
+                raise
             run_file_state = download_public_original_fastq_files(
                 sra_stat=sra_stat,
                 args=args,
@@ -7398,12 +7544,15 @@ def initialize_global_params(args, metadata):
 
 def resolve_getfastq_run_lock_path(args, sra_id):
     sra_id = validate_safe_path_component(sra_id, label='Run ID')
-    lock_root = os.path.abspath(
-        resolve_download_lock_dir(
-            args,
-            resolve_download_dir_fn=resolve_shared_download_dir,
+    if getattr(args, 'read_stage', 'all') in ('prefetch', 'process'):
+        lock_root = os.path.join(args.prefetch_dir, 'locks')
+    else:
+        lock_root = os.path.abspath(
+            resolve_download_lock_dir(
+                args,
+                resolve_download_dir_fn=resolve_shared_download_dir,
+            )
         )
-    )
     if os.path.lexists(lock_root) and (
         os.path.islink(lock_root) or not os.path.isdir(lock_root)
     ):
@@ -7504,15 +7653,16 @@ def _process_getfastq_run_locked(
         run_metadata = sequence_extraction_1st_round(args, sra_stat, run_metadata, g, runtime_context=runtime_context)
     elif not flag_private_file:
         print('Processing {} as publicly available data from SRA.'.format(sra_id), flush=True)
-        download_started_at = time.perf_counter()
-        download_sra(run_metadata, sra_stat, args, sra_stat['getfastq_sra_dir'], overwrite=False)
-        run_metadata = accumulate_and_print_stage_duration(
-            metadata=run_metadata,
-            sra_stat=sra_stat,
-            column_name='sec_sra_download',
-            elapsed_seconds=(time.perf_counter() - download_started_at),
-            stage_label='SRA download',
-        )
+        if getattr(args, 'read_stage', 'all') != 'process':
+            download_started_at = time.perf_counter()
+            download_sra(run_metadata, sra_stat, args, sra_stat['getfastq_sra_dir'], overwrite=False)
+            run_metadata = accumulate_and_print_stage_duration(
+                metadata=run_metadata,
+                sra_stat=sra_stat,
+                column_name='sec_sra_download',
+                elapsed_seconds=(time.perf_counter() - download_started_at),
+                stage_label='SRA download',
+            )
         run_metadata = sequence_extraction_1st_round(args, sra_stat, run_metadata, g, runtime_context=runtime_context)
     zero_output_stage = _detect_zero_output_stage_from_stats(sra_stat['getfastq_sra_dir'], sra_id)
     completion_phase = (
@@ -8218,7 +8368,22 @@ def _rebind_copied_getfastq_runs(args, source_out_dir, metadata):
 
 def getfastq_main(args):
     sampling.validate_options(args)
+    read_stage = getattr(args, 'read_stage', 'all')
+    prefetch_dir = getattr(args, 'prefetch_dir', None)
+    if read_stage != 'all':
+        if not prefetch_dir or not os.fspath(prefetch_dir).strip():
+            raise ValueError('--read_stage prefetch or process requires --prefetch_dir.')
+        args = clone_namespace(args, prefetch_dir=os.path.abspath(os.path.expanduser(prefetch_dir)))
+        if read_stage == 'prefetch':
+            os.makedirs(os.path.dirname(args.prefetch_dir), exist_ok=True)
+        elif not os.path.isdir(args.prefetch_dir):
+            raise ValueError('Prefetch cache is missing: {}'.format(args.prefetch_dir))
+        _assert_private_resume_directory(args.prefetch_dir)
+    elif prefetch_dir is not None:
+        raise ValueError('--prefetch_dir requires --read_stage prefetch or process.')
     rebind_source = getattr(args, 'rebind_resume_from', None)
+    if rebind_source is not None and read_stage != 'all':
+        raise ValueError('--rebind_resume_from requires --read_stage all.')
     if rebind_source is not None and (not os.fspath(rebind_source).strip() or getattr(args, 'redo', False)):
         raise ValueError('--rebind_resume_from requires a source path and --redo no.')
     if rebind_source is None and getattr(args, 'rebind_resume_run', None) is not None:
@@ -8237,7 +8402,7 @@ def getfastq_main(args):
     )
     requested_workers = getattr(args, 'internal_jobs', 'auto')
     worker_option_name = 'internal_jobs'
-    if is_rrna_filter_enabled(args):
+    if read_stage != 'prefetch' and is_rrna_filter_enabled(args):
         requested_workers = resolve_rrna_filter_jobs(args)
         worker_option_name = 'rrna_filter_jobs'
         resolve_rrna_filter_chunk_spots(args)
@@ -8262,14 +8427,23 @@ def getfastq_main(args):
     runtime_args = clone_namespace(metadata_args, threads=threads, internal_jobs=jobs, rrna_filter_jobs=jobs)
     runtime_args._validated_getfastq_outputs = {}
     runtime_args._requires_sra_toolkit = not all_gsa_rows(metadata.df)
-    check_getfastq_dependency(runtime_args)
-    metadata = prepare_gsa_metadata(runtime_args, metadata, download_file_from_candidate_sources, max_workers=jobs)
+    if read_stage != 'prefetch':
+        check_getfastq_dependency(runtime_args)
+    metadata = prepare_gsa_metadata(runtime_args, metadata, download_file_from_candidate_sources,
+                                    max_workers=jobs, cache_only=read_stage == 'process')
+    if read_stage == 'prefetch':
+        prefetch_getfastq_inputs(runtime_args, check_metadata_validity(metadata), jobs)
+        return
     if has_gsa_rows(metadata.df):
         metadata = publish_gsa_snapshot(runtime_args, metadata)
         metadata = filter_getfastq_eligible_metadata(metadata)
         run_rows = list(zip(metadata.df.index.tolist(), metadata.df['run'].tolist()))
     metadata = ensure_contam_filter_metadata_rank_taxids(metadata, runtime_args)
     metadata = check_metadata_validity(metadata)
+    if read_stage == 'process':
+        runtime_args._prefetched_inputs = {
+            run: read_prefetched_run(runtime_args, run)[1] for _, run in public_archive_runs(metadata)
+        }
     g = initialize_global_params(runtime_args, metadata)
     metadata = initialize_columns(metadata, g)
     remove_stale_getfastq_completion_manifest(runtime_args)

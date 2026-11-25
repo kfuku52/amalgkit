@@ -119,7 +119,7 @@ def manifest_fingerprint(row):
 
 
 def cache_directory(args, row):
-    root = resolve_download_dir(args)
+    root = getattr(args, "prefetch_dir", None) or resolve_download_dir(args)
     for name in ("gsa", str(row["run"]), manifest_fingerprint(row)):
         root = safe_join_component(root, name, label="GSA cache component")
         if os.path.islink(root):
@@ -303,7 +303,7 @@ def _read_cached_stats(directory, files):
         return None
 
 
-def prepare_run(args, row, download):
+def prepare_run(args, row, download, *, cache_only=False):
     """Download and validate once under a cache lock; retain originals for round 2."""
     files = read_manifest(row)
     directory = cache_directory(args, row)
@@ -312,6 +312,8 @@ def prepare_run(args, row, download):
         if cached is not None:
             print("Validated GSA input cache: {}".format(row["run"]), flush=True)
             return cached
+        if cache_only:
+            raise ValueError("GSA input must be prefetched again: {}".format(row["run"]))
         retried_files = set()
         for _ in range(len(files) + 1):
             try:
@@ -355,7 +357,7 @@ def prepare_run(args, row, download):
         return stats
 
 
-def prepare_gsa_metadata(args, metadata, download, *, max_workers=1):
+def prepare_gsa_metadata(args, metadata, download, *, max_workers=1, cache_only=False):
     """Resolve true input sizes before getfastq allocates its base budget."""
     if "data_source" not in metadata.df.columns:
         return metadata
@@ -370,7 +372,7 @@ def prepare_gsa_metadata(args, metadata, download, *, max_workers=1):
 
     def prepare(index):
         started = time.perf_counter()
-        stats = prepare_run(args, rows[index], download)
+        stats = prepare_run(args, rows[index], download, cache_only=cache_only)
         seconds = time.perf_counter() - started
         print(
             "Prepared GSA input {}: {:,} spots, {:,} bp; {:.1f} sec (download/cache and validation).".format(

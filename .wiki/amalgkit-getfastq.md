@@ -87,6 +87,28 @@ before publishing or trimming it. One corrupt transfer is downloaded again;
 a second integrity failure stops that fallback without publishing the broken
 file. This transfer retry does not resubmit a scheduler job or skip any run.
 
+### Download and preprocess in separate jobs
+
+Run both jobs against the same reviewed metadata. Give each job its own
+`--out_dir` if its working directory is node-local.
+
+```bash
+amalgkit getfastq --metadata /shared/project/metadata.tsv --out_dir ./fetch-work \
+  --read_stage prefetch --prefetch_dir /shared/project/raw-reads --threads 1
+amalgkit getfastq --metadata /shared/project/metadata.tsv --out_dir ./process-work \
+  --read_stage process --prefetch_dir /shared/project/raw-reads --threads 4
+```
+
+The prefetch stage caches completed public inputs by run and retains
+resumable original FASTQ downloads for retry. Private FASTQs continue to come from their metadata paths. The cache
+directory is private to the submitting user and must be accessible to both jobs.
+For a run with missing or changed cached reads, retry prefetch before processing.
+For SRA/ENA, use `--redo yes` on a prefetch restricted to the affected run to reacquire it.
+Process mode reuses the cache without downloading the reads and writes the usual
+getfastq outputs. The raw cache can serve more than one job and is retained on
+completion. The standard combined mode remains `--read_stage all`.
+
+
 ## FASTQ Processing
 
 Common options:

@@ -97,6 +97,9 @@ def build_getfastq_run_fingerprint(
             if name in run_metadata.df.columns
         },
     }
+    prefetched_inputs = getattr(args, "_prefetched_inputs", {}).get(sra_stat["sra_id"])
+    if prefetched_inputs is not None:
+        payload["prefetched_inputs"] = prefetched_inputs
     if sampling.random_sampling(args):
         payload["sampling"] = {
             # Version 2 requires nonempty IDs and sequences in every candidate.
