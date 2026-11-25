@@ -5,6 +5,11 @@ Releases provide generated notes only for tagged releases. Patch-only updates
 remain on the default branch and are recorded below; consult this file rather
 than the Releases page for those changes.
 
+### 0.16.113 - 2026-11-25
+
+- Fetch separate GSA FASTQs for one run concurrently within the existing
+  transfer and CPU budgets, retaining completed files and partial transfers.
+
 ### 0.16.112 - 2026-11-25
 
 - Run GSA read acquisition concurrently within the configured download limit.
