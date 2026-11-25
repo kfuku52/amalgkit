@@ -1,11 +1,40 @@
 """Streaming hash identities retain mutation detection and cache ownership."""
 
 import hashlib
+import json
 import os
 
 import pytest
 
 from amalgkit import quant_provenance
+
+
+def test_verified_fastq_proof_reuses_digest_without_reading_and_rejects_mutations(tmp_path, monkeypatch):
+    root = tmp_path / 'getfastq'
+    path = root / 'R1' / 'R1.amalgkit.fastq.gz'
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b'verified bytes')
+    info = path.stat()
+    signature = [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+    expected = quant_provenance.file_identity(str(path), {})
+    proof = tmp_path / 'proof.json'
+    proof.touch(mode=0o600)
+    proof.write_text(json.dumps({'schema_version': 1, 'files': [
+        {'path': 'R1/R1.amalgkit.fastq.gz', 'sha256': expected['sha256'], 'stat': signature},
+    ]}))
+    verified = quant_provenance.load_verified_fastq_proof(str(proof), str(root))
+
+    def do_not_hash(*args):
+        pytest.fail('The verified FASTQ must not be read again.')
+
+    monkeypatch.setattr(quant_provenance.hashlib, 'file_digest', do_not_hash)
+    assert quant_provenance.file_identity(str(path), {}, verified) == expected
+    path.write_bytes(b'modified bytes')
+    with pytest.raises(ValueError, match='differs from the verified proof'):
+        quant_provenance.file_identity(str(path), {}, verified)
+    proof.chmod(0o644)
+    with pytest.raises(ValueError, match='private regular file'):
+        quant_provenance.load_verified_fastq_proof(str(proof), str(root))
 
 
 @pytest.mark.parametrize('size', [0, 1, 262143, 262144, 262145, 1048575, 1048576, 1048577])

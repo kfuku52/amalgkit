@@ -491,6 +491,8 @@ def build_parser(command_handlers, command_names, version, prog=None):
                           'missing mean with 200 bp and SD with 20 bp; error stops. Invalid values always fail.')
     pqu.add_argument('--oarfish_options', metavar='STR', default=None, type=str, required=False, action='store',
                      help='default=%(default)s: Additional shell-style option string passed through to `oarfish`. Example: --oarfish_options "--filter-group no-filters --model-coverage".')
+    pqu.add_argument('--verified_fastq_proof', metavar='PATH', default=None,
+                     help='Private fresh FASTQ verification receipt from a trusted workflow. Recheck file identity before reuse.')
     pqu.add_argument('--index_dir', metavar='PATH', default=None, type=str, required=False, action='store',
                      help='default=%(default)s: PATH to index directory. Only required if index directory is not '
                           'out_dir/index/')

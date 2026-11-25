@@ -8263,7 +8263,7 @@ def getfastq_main(args):
     runtime_args._validated_getfastq_outputs = {}
     runtime_args._requires_sra_toolkit = not all_gsa_rows(metadata.df)
     check_getfastq_dependency(runtime_args)
-    metadata = prepare_gsa_metadata(runtime_args, metadata, download_file_from_candidate_sources)
+    metadata = prepare_gsa_metadata(runtime_args, metadata, download_file_from_candidate_sources, max_workers=jobs)
     if has_gsa_rows(metadata.df):
         metadata = publish_gsa_snapshot(runtime_args, metadata)
         metadata = filter_getfastq_eligible_metadata(metadata)

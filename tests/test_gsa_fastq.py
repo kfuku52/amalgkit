@@ -2,6 +2,7 @@ import bz2
 import gzip
 import hashlib
 import json
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -216,6 +217,28 @@ def test_measured_counts_replace_blanks_without_private_flag(tmp_path):
     assert result.df.loc[0, 'total_bases'] == 80
     assert result.df.loc[0, 'spot_length'] == 20
     assert result.df.loc[0, 'private_file'] == 'no'
+
+
+def test_preparing_multiple_gsa_runs_keeps_metadata_order_and_counts(tmp_path):
+    first = manifest_row(False)
+    second = {key: value.replace('CRR0001', 'CRR0002') if isinstance(value, str) else value
+              for key, value in first.items()}
+    rows = [second, first]
+    metadata = Metadata.from_DataFrame(pandas.DataFrame(rows))
+    payloads = {**payloads_for_row(first), **payloads_for_row(second)}
+    barrier = threading.Barrier(2)
+    transfer = downloader(payloads, [])
+
+    def concurrent_download(**kwargs):
+        barrier.wait(timeout=5)
+        return transfer(**kwargs)
+
+    args = SimpleNamespace(out_dir=str(tmp_path), gsa_download_max_concurrency=2)
+    result = gsa_fastq.prepare_gsa_metadata(args, metadata, concurrent_download, max_workers=4)
+    assert result.df['run'].tolist() == ['CRR0002', 'CRR0001']
+    assert result.df['total_spots'].tolist() == [4, 4]
+    assert result.df['total_bases'].tolist() == [40, 40]
+    assert result.df['read_count_status'].tolist() == ['measured', 'measured']
 
 
 def test_explicit_header_mates_must_match_manifest(tmp_path):

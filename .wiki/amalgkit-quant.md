@@ -41,6 +41,13 @@ Use an existing index directory:
 amalgkit quant --out_dir ./ --index_dir ./index
 ```
 
+Workflow integrations that have just validated the compressed FASTQ bytes can
+pass a private, current-invocation receipt through `--verified_fastq_proof`.
+AMALGKIT verifies the file identities before using the supplied digests and
+rejects input changes. Use this option only with a receipt from the trusted
+workflow that verified these files on the execution node. Ordinary CLI runs
+calculate their own SHA-256 digests.
+
 Force long-read quantification:
 
 ```bash

@@ -17,9 +17,15 @@ import zlib
 import pandas
 
 from amalgkit.fastq_utils import is_private_file_value, paired_fastq_header_status
-from amalgkit.download_utils import acquire_exclusive_lock, calculate_file_md5, resolve_download_dir
+from amalgkit.download_utils import (
+    acquire_exclusive_lock,
+    calculate_file_md5,
+    resolve_download_dir,
+    resolve_optional_download_concurrency_limit,
+)
 from amalgkit.fastq_download_integrity import validate_integrity_metadata
 from amalgkit.output_utils import atomic_output_path
+from amalgkit.parallel_utils import raise_task_failures, run_tasks_with_optional_threads
 from amalgkit.runtime_utils import safe_join_component, validate_safe_path_component
 
 CACHE_SCHEMA = 1
@@ -349,7 +355,7 @@ def prepare_run(args, row, download):
         return stats
 
 
-def prepare_gsa_metadata(args, metadata, download):
+def prepare_gsa_metadata(args, metadata, download, *, max_workers=1):
     """Resolve true input sizes before getfastq allocates its base budget."""
     if "data_source" not in metadata.df.columns:
         return metadata
@@ -360,22 +366,35 @@ def prepare_gsa_metadata(args, metadata, download):
     metadata.df["gsa_input_seconds"] = pandas.to_numeric(
         metadata.df.get("gsa_input_seconds", pandas.Series(index=metadata.df.index, dtype=float)), errors="coerce"
     ).astype(float)
-    for index, row in metadata.df.iterrows():
-        if not is_gsa_row(row):
-            continue
+    rows = dict(metadata.df.loc[_gsa_mask(metadata.df)].iterrows())
+
+    def prepare(index):
         started = time.perf_counter()
-        stats = prepare_run(args, row, download)
+        stats = prepare_run(args, rows[index], download)
+        seconds = time.perf_counter() - started
+        print(
+            "Prepared GSA input {}: {:,} spots, {:,} bp; {:.1f} sec (download/cache and validation).".format(
+                rows[index]["run"], stats["total_spots"], stats["total_bases"], seconds
+            ),
+            flush=True,
+        )
+        return stats, seconds
+
+    download_limit = resolve_optional_download_concurrency_limit(args, "gsa_download_max_concurrency")
+    workers = min(max_workers, download_limit) if download_limit else max_workers
+    if workers > 1 and len(rows) > 1:
+        results, failures = run_tasks_with_optional_threads(rows, prepare, max_workers=workers)
+        failed_runs = ", ".join(str(rows[index]["run"]) for index, _ in failures)
+        raise_task_failures(failures, f"GSA input preparation failed for: {failed_runs}", error_type=OSError)
+    else:
+        results = {index: prepare(index) for index in rows}
+    for index in rows:
+        stats, seconds = results[index]
         for key, value in stats.items():
             if key not in metadata.df:
                 metadata.df[key] = ""
             metadata.df.at[index, key] = value
-        metadata.df.at[index, "gsa_input_seconds"] = time.perf_counter() - started
-        print(
-            "Prepared GSA input {}: {:,} spots, {:,} bp; {:.1f} sec (download/cache and validation).".format(
-                row["run"], stats["total_spots"], stats["total_bases"], metadata.df.at[index, "gsa_input_seconds"]
-            ),
-            flush=True,
-        )
+        metadata.df.at[index, "gsa_input_seconds"] = seconds
     return metadata
 
 

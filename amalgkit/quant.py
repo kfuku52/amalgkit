@@ -17,6 +17,7 @@ from amalgkit.quant_provenance import (
     PROVENANCE_KEY as INPUT_PROVENANCE_KEY,
     build_quant_provenance,
     file_identity,
+    load_verified_fastq_proof,
     validate_quant_provenance,
 )
 from amalgkit.gsa_select import validate_selection_ready
@@ -1419,7 +1420,7 @@ def check_quant_input_reuse(args, metadata, sra_id, output_dir, index):
     inputs = resolve_input_fastq_files(sra_stat, input_dir, ext, files=files)
     if not inputs:
         raise ValueError('Run {}: FASTQ input provenance cannot be verified; restore inputs and use --redo yes.'.format(sra_id))
-    current = build_quant_provenance(sra_id, index, inputs, cache)
+    current = build_quant_provenance(sra_id, index, inputs, cache, getattr(args, '_verified_fastqs', None))
     if current != stored:
         raise ValueError('Run {}: FASTQ inputs differ from existing output; use --redo yes.'.format(sra_id))
 
@@ -1517,7 +1518,8 @@ def _run_quant_unlocked(
     print('Input fastq detected:', ', '.join(in_files))
     print('Quant backend selected for {}: {}'.format(sra_id, backend))
     identity_cache = _quant_identity_cache(args)
-    input_provenance = build_quant_provenance(sra_id, index, in_files, identity_cache)
+    verified_fastqs = getattr(args, '_verified_fastqs', None)
+    input_provenance = build_quant_provenance(sra_id, index, in_files, identity_cache, verified_fastqs)
     with staged_output_dir(output_dir, redo=True, prefix='amalgkit_quant_stage_') as stage_output_dir:
         if backend == 'kallisto':
             call_kallisto(args, in_files, quant_metadata, sra_stat, stage_output_dir, index)
@@ -1526,7 +1528,7 @@ def _run_quant_unlocked(
             call_oarfish(args, in_files, quant_metadata, sra_stat, stage_output_dir, index, oarfish_seq_tech)
         else:
             raise ValueError('Unsupported quant backend: {}'.format(backend))
-        if build_quant_provenance(sra_id, index, in_files, identity_cache) != input_provenance:
+        if build_quant_provenance(sra_id, index, in_files, identity_cache, verified_fastqs) != input_provenance:
             raise ValueError('Run {}: FASTQ inputs or reference index changed during quantification.'.format(sra_id))
         info_path = os.path.join(stage_output_dir, sra_id + '_run_info.json')
         with open(info_path, encoding='utf-8') as handle:
@@ -2454,6 +2456,9 @@ def quant_main(args):
         task_count=len(tasks),
     )
     runtime_args = clone_namespace(metadata_args, threads=threads, internal_jobs=jobs)
+    proof_path = getattr(args, 'verified_fastq_proof', None)
+    if proof_path is not None:
+        runtime_args._verified_fastqs = load_verified_fastq_proof(proof_path, os.path.join(out_dir, 'getfastq'))
     quant_metadata = _metadata_with_quant_input_sra_stats_for_tasks(
         runtime_args,
         metadata,
