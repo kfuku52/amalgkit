@@ -167,6 +167,8 @@ def parse_ena_run_file_report(report_text, run_accession):
             'sra_urls': _split_ena_file_urls(row.get('sra_ftp')),
             'fastq_urls': _split_ena_file_urls(row.get('fastq_ftp')),
         }
+        if 'library_layout' in reader.fieldnames:
+            result['layout'] = str(row.get('library_layout') or '').strip().lower()
         if {'fastq_md5', 'fastq_bytes'} & set(reader.fieldnames):
             raw_urls = [value.strip() for value in str(row.get('fastq_ftp') or '').split(';') if value.strip()]
             checksums = str(row.get('fastq_md5') or '').split(';')
@@ -198,7 +200,7 @@ def fetch_ena_run_file_report(run_accession, timeout=30, urlopen_fn=None):
     query = urllib.parse.urlencode({
         'accession': run_accession,
         'result': 'read_run',
-        'fields': 'run_accession,sra_ftp,fastq_ftp,fastq_md5,fastq_bytes',
+        'fields': 'run_accession,sra_ftp,fastq_ftp,fastq_md5,fastq_bytes,library_layout',
         'format': 'tsv',
     })
     report_url = '{}?{}'.format(_ENA_FILEREPORT_URL, query)

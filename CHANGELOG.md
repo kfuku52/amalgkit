@@ -5,6 +5,12 @@ Releases provide generated notes only for tagged releases. Patch-only updates
 remain on the default branch and are recorded below; consult this file rather
 than the Releases page for those changes.
 
+### 0.16.115 - 2026-11-27
+
+- Allow checksum-verified ENA FASTQ when full-quality SRA is definitively
+  unavailable, with per-run provenance and reuse of verified reads.
+- Skip duplicate HTTP requests after definitive archive errors in automatic mode.
+
 ### 0.16.114 - 2026-11-25
 
 - Resume original FASTQ transfers across mirrors with the same reported size

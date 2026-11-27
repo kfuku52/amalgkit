@@ -5,6 +5,7 @@ import errno
 import gzip
 import hashlib
 import http.client
+import io
 import ssl
 import os
 import stat
@@ -2025,6 +2026,7 @@ def test_sra_candidate_selection_excludes_reduced_quality_archives():
     candidates = {
         'NCBI': 'https://sra-download.ncbi.nlm.nih.gov/SRR001/SRR001.sralite',
         'DDBJ': 'https://ddbj.nig.ac.jp/public/ddbj_database/dra/sralite/ByExp/litesra/SRR001.sra',
+        'GCP': 'gs://sra-pub-run-1/SRR001/SRR001.noqual.1',
         'AWS': 'https://sra-pub-run-odp.s3.amazonaws.com/sra/SRR001/SRR001',
     }
     assert getfastq.full_quality_sra_candidates(candidates) == [
@@ -2040,3 +2042,88 @@ def test_permission_to_try_another_format_does_not_invalidate_processed_reads():
     original = getfastq.build_getfastq_run_fingerprint(args, stat, {'num_bp_per_sra': 4}, metadata)
     args.allow_read_format_fallback = True
     assert getfastq.build_getfastq_run_fingerprint(args, stat, {'num_bp_per_sra': 4}, metadata) == original
+    args.allow_read_format_fallback = 'auto'
+    assert getfastq.build_getfastq_run_fingerprint(args, stat, {'num_bp_per_sra': 4}, metadata) == original
+
+
+@pytest.mark.parametrize(('mode', 'status', 'layout', 'file_layout', 'preferred', 'locked', 'switch'), [
+    ('auto', 404, 'single', 'single', 'auto', False, True),
+    ('auto', 410, 'paired', 'paired', 'auto', False, True),
+    ('auto', 503, 'single', 'single', 'auto', False, False),
+    ('auto', 429, 'single', 'single', 'auto', False, False),
+    ('auto', 404, 'paired', 'single', 'auto', False, False),
+    ('auto', 404, 'paired', 'paired', 'auto', True, False),
+    ('auto', 404, 'single', 'single', 'sra', False, False),
+    (False, 404, 'single', 'single', 'auto', False, False),
+    (True, 404, 'single', 'single', 'auto', False, True),
+])
+def test_verified_ena_switch_after_archive_exhaustion(
+    tmp_path, monkeypatch, mode, status, layout, file_layout, preferred, locked, switch,
+):
+    run = 'SRR2976088'
+    aws = f'https://sra-pub-run-odp.s3.amazonaws.com/sra/{run}/{run}'
+    ncbi = f'https://sra-download.ncbi.nlm.nih.gov/traces/sra43/{run}.sralite.1'
+    gcp = f'gs://sra-pub-run-1/{run}/{run}.1'
+    metadata = Metadata.from_DataFrame(pandas.DataFrame([
+        {'run': run, 'AWS_Link': aws, 'GCP_Link': gcp, 'NCBI_Link': ncbi},
+    ]))
+    data = {
+        f'https://ftp.sra.ebi.ac.uk/vol1/fastq/{run}/{run}{suffix}.fastq.gz':
+            gzip.compress(b'@r\nACGT\n+\nIIII\n', mtime=0)
+        for suffix in (('_1', '_2') if file_layout == 'paired' else ('',))
+    }
+    report = {
+        'layout': file_layout,
+        'sra_urls': [],
+        'fastq_urls': list(data),
+        'fastq_integrity': {
+            url: {'expected_bytes': len(payload), 'expected_md5': hashlib.md5(payload).hexdigest()}
+            for url, payload in data.items()
+        },
+    }
+    monkeypatch.setattr(getfastq, 'fetch_ena_run_file_report', lambda **_: report)
+    monkeypatch.setattr(getfastq.shutil, 'which', lambda _: '/bin/curl')
+    monkeypatch.setattr(getfastq, '_download_with_curl_resumable', lambda **_: False)
+
+    def curl(command, **_):
+        code = status if command[-1] == aws else 400
+        return SimpleNamespace(returncode=22), f'AMALGKIT_CURL_STATUS:{code}\nAMALGKIT_CURL_REDIRECT:\n', ''
+
+    urllib_requests = []
+
+    def urllib_download(source_url, output_path, timeout_seconds):
+        urllib_requests.append(source_url)
+        if source_url in data:
+            Path(output_path).write_bytes(data[source_url])
+        elif source_url == aws:
+            raise urllib.error.HTTPError(source_url, status, 'archive unavailable', {}, io.BytesIO())
+        elif source_url.startswith('https://storage.googleapis.com/'):
+            raise urllib.error.HTTPError(source_url, 400, 'bad request', {}, io.BytesIO(b'UserProjectMissing'))
+        else:
+            pytest.fail(f'Unexpected download {source_url}')
+
+    monkeypatch.setattr(getfastq, 'run_logged_command', curl)
+    monkeypatch.setattr(getfastq, 'download_with_urllib', urllib_download)
+    args = SimpleNamespace(
+        aws=True, gcp=True, ncbi=True, ena=True, ddbj=False,
+        allow_read_format_fallback=mode, read_source_format=preferred,
+    )
+    stat = {
+        'sra_id': run, 'layout': layout, 'total_spot': 1, 'getfastq_sra_dir': str(tmp_path),
+        'read_format_locked': locked,
+    }
+    if not switch:
+        with pytest.raises(FileNotFoundError, match='Configured download sources were exhausted'):
+            getfastq.download_sra(metadata, stat, args, str(tmp_path))
+        assert not set(data) & set(urllib_requests)
+        return
+
+    assert getfastq.download_sra(metadata, stat, args, str(tmp_path)) == 'original-fastq'
+    if mode == 'auto':
+        assert aws not in urllib_requests
+        assert stat['public_read_fallback'] == {
+            'source': 'ENA', 'reason': f'AWS: HTTP {status}; GCP: GCP requester-pays requires --gcp_project',
+        }
+    assert getfastq.download_selected_original_fastqs(stat, args, 1, 1) is not None
+    assert stat['original_fastq_identity']
+    assert all((tmp_path / url.rsplit('/', 1)[1]).read_bytes() == payload for url, payload in data.items())

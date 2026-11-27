@@ -85,7 +85,13 @@ The default `--read_source_format auto` selects an advertised full-quality
 SRA archive when available. If no SRA archive is advertised, AMALGKIT can
 select ENA's original FASTQ. Use `--read_source_format fastq` to request
 original FASTQ first, or `--read_source_format sra` to request an archive.
-`--allow_read_format_fallback` defaults to `no`. Set it to `yes` to let a run
+`--allow_read_format_fallback` defaults to `no`. With `--read_source_format auto`,
+set `--allow_read_format_fallback auto` to use ENA FASTQ when no full-quality
+archive is listed or every candidate returns a definitive unavailable response.
+The ENA accession and layout must match the selected run, and the download must
+match the advertised file sizes and MD5 checksums. Timeouts, temporary server
+errors and read-processing failures remain errors after their usual retries.
+Set this option to `yes` to let a run
 switch between original FASTQ and full-quality SRA upon failure, before its
 reads have been processed. A format change starts with a fresh download;
 it can change stored qualities or extraction details. An existing valid raw

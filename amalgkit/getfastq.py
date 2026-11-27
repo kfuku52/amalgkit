@@ -263,6 +263,12 @@ RECOVERABLE_DOWNLOAD_EXCEPTIONS = (
     ssl.SSLError,
     http.client.HTTPException,
 )
+
+
+class ArchiveUnavailable(Exception):
+    """A source conclusively lacks an accessible full-quality SRA archive."""
+
+
 SRA_DOWNLOAD_LINK_COLUMNS = (
     'AWS_Link',
     'GCP_Link',
@@ -1699,6 +1705,7 @@ def download_with_curl(
     sra_source_name,
     artifact_label='file',
     resume_existing=False,
+    classify_unavailable=False,
 ):
     assert_allowed_download_url(source_url)
     if resume_existing:
@@ -1759,6 +1766,8 @@ def download_with_curl(
             if out.returncode != 0:
                 status_code, _ = _parse_curl_response_metadata(stdout_txt)
                 _report_curl_failure(out, status_code, stderr_txt, sra_source_name, artifact_label)
+                if classify_unavailable and out.returncode == 22 and status_code in (404, 410):
+                    raise ArchiveUnavailable('HTTP {}'.format(status_code))
                 return False
             status_code, redirect_url = _parse_curl_response_metadata(stdout_txt)
             if status_code is None:
@@ -1861,6 +1870,7 @@ def _download_file_from_source_without_semaphore(
     args,
     artifact_label,
     resume_existing=False,
+    classify_unavailable=False,
 ):
     try:
         source_url = normalize_url_for_urllib(
@@ -1916,6 +1926,7 @@ def _download_file_from_source_without_semaphore(
             sra_source_name=sra_source_name,
             artifact_label=artifact_label,
             resume_existing=resume_existing,
+            **({'classify_unavailable': True} if classify_unavailable else {}),
         ):
             return True
         if resume_existing and shutil.which('curl') is not None and _assert_regular_owned_resume_payload(output_path) > 0:
@@ -1956,18 +1967,20 @@ def _download_file_from_source_without_semaphore(
                 )
                 return True
     except urllib.error.HTTPError as e:
-        if (sra_source_name == 'GCP') and (e.code == 400):
-            details = ''
-            try:
-                details = e.read().decode('utf-8', errors='ignore')
-            except Exception:
-                details = ''
-            if ('UserProjectMissing' in details) and (str(getattr(args, 'gcp_project', '')).strip() == ''):
-                txt = 'GCP requester-pays bucket requires --gcp_project for billing context. '
-                txt += 'Continuing with other download sources.\n'
-                sys.stderr.write(txt)
-        sys.stderr.write("urllib.request failed {} download from {} ({}): {}\n".format(
-            str(artifact_label).lower(), sra_source_name, type(e).__name__, _download_failure_detail(e)))
+        with e:
+            reason = 'HTTP {}'.format(e.code) if e.code in (404, 410) else None
+            if (sra_source_name == 'GCP') and (e.code == 400) and not str(getattr(args, 'gcp_project', '')).strip():
+                try:
+                    requester_pays = b'UserProjectMissing' in e.read(8192)
+                except (OSError, http.client.HTTPException):
+                    requester_pays = False
+                if requester_pays:
+                    reason = 'GCP requester-pays requires --gcp_project'
+                    sys.stderr.write(reason + '. Continuing with other download sources.\n')
+            sys.stderr.write("urllib.request failed {} download from {} ({}): {}\n".format(
+                str(artifact_label).lower(), sra_source_name, type(e).__name__, _download_failure_detail(e)))
+            if classify_unavailable and reason is not None:
+                raise ArchiveUnavailable(reason) from e
     except RECOVERABLE_DOWNLOAD_EXCEPTIONS as e:
         sys.stderr.write("urllib.request failed {} download from {} ({}): {}\n".format(
             str(artifact_label).lower(), sra_source_name, type(e).__name__, _download_failure_detail(e)))
@@ -1996,8 +2009,12 @@ def download_file_from_candidate_sources(
     resume_existing=False,
     same_file=False,
     validate_download=None,
+    unavailable_sources=None,
 ):
-    pending_sources = list(source_candidates)
+    pending_sources = [
+        source for source in source_candidates
+        if unavailable_sources is None or (source['source_name'], source['url']) not in unavailable_sources
+    ]
     integrity_error = None
     # Without a common verified identity, retain each partial with its own
     # source. In particular, another host must never append to that partial.
@@ -2039,9 +2056,16 @@ def download_file_from_candidate_sources(
                     )
                     if resume_existing:
                         download_kwargs['resume_existing'] = True
+                    if unavailable_sources is not None:
+                        download_kwargs['classify_unavailable'] = True
                     is_downloaded = _download_file_from_source_without_semaphore(
                         **download_kwargs
                     )
+                except ArchiveUnavailable as exc:
+                    if unavailable_sources is None:
+                        raise
+                    unavailable_sources[(source_name, source_url)] = str(exc)
+                    continue
                 except (TypeError, ValueError, UnicodeError) as exc:
                     sys.stderr.write(
                         'Skipping malformed {} source {} for {}: {}\n'.format(
@@ -2275,7 +2299,23 @@ def download_public_original_fastq_files(
 
 
 def read_format_fallback_allowed(args, sra_stat):
-    return bool(getattr(args, 'allow_read_format_fallback', False)) and not sra_stat.get('read_format_locked')
+    return getattr(args, 'allow_read_format_fallback', False) is True and not sra_stat.get('read_format_locked')
+
+
+def verified_ena_fastq_entries(sra_stat):
+    run = sra_stat['sra_id']
+    layout = sra_stat.get('layout')
+    if layout not in ('single', 'paired') or sra_stat.get('_ena_file_report', {}).get('layout') != layout:
+        return None
+    entries = sra_stat.get('ena_public_original_fastqs', [])
+    expected = {run + '.fastq.gz'}
+    names = {entry['filename'] for entry in entries}
+    if layout == 'paired':
+        expected = {run + '_1.fastq.gz', run + '_2.fastq.gz'}
+        names.discard(run + '.fastq.gz')  # Paired exports can include unpaired reads.
+    if names != expected or not all(entry.get('expected_md5') and entry.get('expected_bytes') for entry in entries):
+        return None
+    return entries
 
 
 def full_quality_sra_candidates(sources):
@@ -2286,7 +2326,7 @@ def full_quality_sra_candidates(sources):
             path = urllib.parse.urlsplit(candidate['url']).path.lower()
         except ValueError:
             continue
-        if re.search(r'/(?:sralite|litesra)/|[.](?:sralite|lite)(?:[.]\d+)?$', path):
+        if re.search(r'/(?:sralite|litesra)/|[.](?:sralite|lite|noqual)(?:[.]\d+)?$', path):
             continue
         kept.append(candidate)
     return kept
@@ -2322,6 +2362,12 @@ def download_sra(metadata, sra_stat, args, work_dir, overwrite=False):
         bool(getattr(args, attr_name, False))
         for attr_name in ['aws', 'ncbi', 'gcp', 'ena', 'ddbj']
     ):
+        auto_mode = getattr(args, 'allow_read_format_fallback', False) == 'auto'
+        safe_fallback = (
+            auto_mode and selected == 'auto' and not overwrite and not sra_stat.get('read_format_locked')
+        )
+        unavailable_sources = {}
+        classified = {'unavailable_sources': unavailable_sources} if safe_fallback else {}
         sra_id = sra_stat['sra_id']
         sra_sources = resolve_sra_download_sources(
             metadata=metadata,
@@ -2332,6 +2378,7 @@ def download_sra(metadata, sra_stat, args, work_dir, overwrite=False):
         if len(sra_sources)==0:
             print('No source URL is available. Check whether enabled download sources are properly set.')
         source_candidates = full_quality_sra_candidates(sra_sources)
+        checked_sources = source_candidates
         sra_stat['attempted_sra_archive'] = bool(source_candidates) or selected == 'sra' or overwrite
         is_sra_download_completed = download_file_from_candidate_sources(
             sra_id=sra_id,
@@ -2339,6 +2386,7 @@ def download_sra(metadata, sra_stat, args, work_dir, overwrite=False):
             output_path=path_downloaded_sra,
             args=args,
             artifact_label='SRA file',
+            **classified,
         )
         if not is_sra_download_completed:
             has_dynamic_sources = (
@@ -2357,6 +2405,7 @@ def download_sra(metadata, sra_stat, args, work_dir, overwrite=False):
                 )
                 refreshed_candidates = full_quality_sra_candidates(refreshed_sources)
                 if refreshed_candidates != source_candidates:
+                    checked_sources = source_candidates + refreshed_candidates
                     sra_stat['attempted_sra_archive'] |= bool(refreshed_candidates)
                     print(
                         'Refreshing accession-derived SRA URLs for {} after initial source exhaustion.'.format(sra_id),
@@ -2368,14 +2417,27 @@ def download_sra(metadata, sra_stat, args, work_dir, overwrite=False):
                         output_path=path_downloaded_sra,
                         args=args,
                         artifact_label='SRA file',
+                        **classified,
                     )
         if is_sra_download_completed:
             if not os.path.exists(path_downloaded_sra):
                 raise FileNotFoundError('SRA file download failed: ' + sra_stat['sra_id'])
             sra_stat['public_read_format'] = 'sra'
             return
+        if (
+            safe_fallback
+            and all((source['source_name'], source['url']) in unavailable_sources for source in checked_sources)
+            and verified_ena_fastq_entries(sra_stat)
+        ):
+            reasons = sorted({'{}: {}'.format(name, reason) for (name, _), reason in unavailable_sources.items()})
+            reason = '; '.join(reasons) if reasons else 'no advertised full-quality SRA archive'
+            sra_stat['public_read_fallback'] = {'source': 'ENA', 'reason': reason}
+            sra_stat['public_read_format'] = 'fastq'
+            print('Selecting verified ENA FASTQ for {}: {}.'.format(sra_id, reason), flush=True)
+            return 'original-fastq'
         if not overwrite and (
-            (selected == 'auto' and not sra_stat['attempted_sra_archive']
+            (not auto_mode and selected == 'auto' and not sra_stat.get('read_format_locked')
+             and not sra_stat['attempted_sra_archive']
              and sra_stat.get('ena_public_original_fastqs'))
             or read_format_fallback_allowed(args, sra_stat)
         ):
@@ -2393,6 +2455,10 @@ def download_selected_original_fastqs(sra_stat, args, start, end):
     if not sra_stat.get('ena_public_original_fastqs') and getattr(args, 'ena', False):
         resolve_ena_sra_and_original_fastqs(sra_stat, args)
     listed = sra_stat.get('ena_public_original_fastqs') or None
+    if sra_stat.get('public_read_fallback'):
+        listed = verified_ena_fastq_entries(sra_stat)
+        if not listed:
+            raise ValueError('Verified ENA FASTQ metadata is unavailable for {}.'.format(sra_stat['sra_id']))
     state = download_public_original_fastq_files(
         sra_stat=sra_stat, args=args, start=start, end=end, public_original_fastqs=listed,
         source_description='ENA filereport' if listed else 'Trace XML',
@@ -2426,7 +2492,7 @@ def prefetched_fastq_names(run):
     return {run + suffix + '.fastq.gz' for suffix in ('', '_1', '_2')}
 
 
-def read_prefetched_run(args, run):
+def read_prefetched_run(args, run, *, sra_stat=None):
     directory = prefetch_run_directory(args, run)
     receipt = os.path.join(directory, 'prefetched.json')
     try:
@@ -2443,6 +2509,9 @@ def read_prefetched_run(args, run):
         paths = [os.path.join(directory, name) for name in sorted(files)]
         if any(prefetched_file_identity(item) != files[os.path.basename(item)] for item in paths):
             raise ValueError('Prefetched read identity changed')
+        if sra_stat is not None and isinstance(record.get('public_read_fallback'), dict):
+            sra_stat['public_read_fallback'] = record['public_read_fallback']
+            sra_stat['original_fastq_identity'] = record.get('original_fastq_identity')
         return paths, files
     except (OSError, ValueError) as exc:
         raise ValueError(
@@ -2453,7 +2522,7 @@ def read_prefetched_run(args, run):
 def check_prefetched_read_format(args, paths, run):
     requested = getattr(args, 'read_source_format', 'auto')
     actual = 'sra' if paths[0].endswith('.sra') else 'fastq'
-    if requested not in ('auto', actual) and not getattr(args, 'allow_read_format_fallback', False):
+    if requested not in ('auto', actual) and getattr(args, 'allow_read_format_fallback', False) is not True:
         raise ValueError(
             'Prefetched reads for {} are {}; {} was requested. Prefetch again with --redo yes or use another cache.'
             .format(run, actual, requested)
@@ -2495,6 +2564,9 @@ def prefetch_public_run(args, run_metadata, run):
         record = {'schema': 1, 'files': {
             name: prefetched_file_identity(os.path.join(directory, name)) for name in names
         }}
+        if 'public_read_fallback' in sra_stat:
+            record['public_read_fallback'] = sra_stat['public_read_fallback']
+            record['original_fastq_identity'] = sra_stat['original_fastq_identity']
         with atomic_output_path(receipt) as temporary:
             with open(temporary, 'w') as handle:
                 json.dump(record, handle, sort_keys=True)
@@ -4095,7 +4167,7 @@ def run_fasterq_dump(sra_stat, args, metadata, start, end, return_files=False, r
     processing_prefetch = getattr(args, 'read_stage', 'all') == 'process'
     if processing_prefetch:
         run = sra_stat['sra_id']
-        prefetched, identities = read_prefetched_run(args, run)
+        prefetched, identities = read_prefetched_run(args, run, sra_stat=sra_stat)
         check_prefetched_read_format(args, prefetched, run)
         expected = getattr(args, '_prefetched_inputs', {}).get(run)
         if expected is not None and identities != expected:
@@ -6677,8 +6749,9 @@ def write_getfastq_run_state(args, sra_stat, g, run_metadata, phase, full_valida
         payload['sampling_manifest_sha256'] = sampling.manifest_digest(sra_stat['getfastq_sra_dir'])
     if 'public_read_format' in sra_stat:
         payload['public_read_format'] = sra_stat['public_read_format']
-    if 'original_fastq_identity' in sra_stat:
-        payload['original_fastq_identity'] = sra_stat['original_fastq_identity']
+    for key in ('original_fastq_identity', 'public_read_fallback'):
+        if key in sra_stat:
+            payload[key] = sra_stat[key]
     _atomic_write_json(payload, get_getfastq_run_state_path(sra_stat['getfastq_sra_dir']))
     return payload
 
@@ -6713,7 +6786,7 @@ def _validate_published_getfastq_resume_state(args, sra_stat, g, run_metadata, s
     requested_format = getattr(args, 'read_source_format', 'auto')
     if (
         selected_format is not None and requested_format not in ('auto', selected_format)
-        and not getattr(args, 'allow_read_format_fallback', False)
+        and getattr(args, 'allow_read_format_fallback', False) is not True
     ):
         raise ValueError('getfastq resume state uses a different public read format')
     phase = state.get('phase')
@@ -6798,6 +6871,8 @@ def inspect_getfastq_resume_output(args, sra_stat, g, run_metadata):
             if not isinstance(original_identity, str) or re.fullmatch(r'[0-9a-f]{64}', original_identity) is None:
                 raise ValueError('Invalid original FASTQ identity in the getfastq resume state')
             sra_stat['original_fastq_identity'] = original_identity
+        if isinstance(state.get('public_read_fallback'), dict):
+            sra_stat['public_read_fallback'] = state['public_read_fallback']
         return {
             'phase': phase,
             'stats_row': validated['stats_row'],

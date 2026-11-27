@@ -252,8 +252,10 @@ def build_parser(command_handlers, command_names, version, prog=None):
                      help='Prefetch public reads without preprocessing, or process previously prefetched reads.')
     pge.add_argument('--read_source_format', choices=['auto', 'fastq', 'sra'], default='auto',
                      help='Initial public read format. Auto uses an advertised SRA archive when available.')
-    pge.add_argument('--allow_read_format_fallback', metavar='yes|no', type=strtobool, default=False,
-                     help='Allow switching between original FASTQ and SRA before a run has been processed.')
+    pge.add_argument('--allow_read_format_fallback', metavar='auto|yes|no', default=False,
+                     type=lambda value: 'auto' if value.casefold() == 'auto' else strtobool(value),
+                     help='Auto uses verified ENA FASTQ when normal SRA is unavailable. Yes allows format '
+                          'switches before processing. No preserves the initial format choice (default).')
     pge.add_argument('--prefetch_dir', metavar='PATH',
                      help='Shared raw-read cache required for prefetch and process stages.')
     pge.add_argument('--rebind_resume_from', metavar='PATH',
