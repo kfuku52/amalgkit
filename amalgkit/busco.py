@@ -1,4 +1,3 @@
-import gzip
 import os
 import re
 import shlex
@@ -16,10 +15,11 @@ from amalgkit.download_utils import (
 )
 from amalgkit.filter_utils import staged_output_dir
 from amalgkit.metadata_utils import (
+    metadata_species_token_map,
     is_private_fastq_scientific_name_placeholder,
     load_metadata,
 )
-from amalgkit.orthology_utils import parse_busco_species_name
+from amalgkit.orthology_utils import normalize_busco_columns as normalize_busco_columns, parse_busco_species_name, read_busco_table
 from amalgkit.output_contracts import BUSCO_REQUIRED_COLUMNS
 from amalgkit.parallel_utils import (
     raise_task_failures,
@@ -75,7 +75,7 @@ BUSCO_OPTION_VALUE_ARITY = {
 
 
 def species_output_token(scientific_name):
-    return normalize_species_token(
+    return resolve_species_token(
         scientific_name,
         label='scientific_name-derived BUSCO token',
     )
@@ -96,28 +96,9 @@ def build_busco_species_token_map(metadata, species_names):
             species_name: species_output_token(species_name)
             for species_name in species_names
         }
-    names = metadata.df['scientific_name'].fillna('').astype(str).str.strip()
-    if 'species_token' in metadata.df.columns:
-        explicit_tokens = metadata.df['species_token'].fillna('').astype(str).str.strip()
-    else:
-        explicit_tokens = pandas.Series('', index=metadata.df.index)
-    validate_unique_busco_species_tokens(names.tolist(), explicit_tokens.tolist())
-    token_by_species = {}
-    for species_name, explicit_token in zip(names.tolist(), explicit_tokens.tolist()):
-        if species_name == '':
-            continue
-        token = resolve_species_token(species_name, explicit_token, label='species_token')
-        previous_token = token_by_species.get(species_name)
-        if previous_token is not None and previous_token != token:
-            raise ValueError(
-                'Scientific name has conflicting species_token values: {} ({}, {})'.format(
-                    species_name,
-                    previous_token,
-                    token,
-                )
-            )
-        token_by_species[species_name] = token
-    return token_by_species
+    return metadata_species_token_map(metadata.df, context='BUSCO output')
+
+
 BUSCO_ANALYSIS_RESERVED_OPTIONS = {
     '-i',
     '--in',
@@ -154,93 +135,8 @@ def validate_busco_metadata_columns(metadata, required_columns):
         )
 
 
-def normalize_busco_columns(df):
-    def keyify(name):
-        return re.sub(r'[^a-z0-9]', '', str(name).lower())
-
-    lookup = {keyify(col): col for col in df.columns}
-    required_keys = {
-        'buscoid': 'busco_id',
-        'status': 'status',
-        'sequence': 'sequence',
-        'score': 'score',
-        'length': 'length',
-        'orthodburl': 'orthodb_url',
-        'description': 'description',
-    }
-    missing = [target for key, target in required_keys.items() if key not in lookup]
-    if missing:
-        raise ValueError('Missing required BUSCO columns: {}'.format(', '.join(missing)))
-    renamed = {lookup[key]: target for key, target in required_keys.items()}
-    df = df.rename(columns=renamed)
-    return df
-
-
-def _is_header_like_busco_row(values):
-    normalized_values = {
-        re.sub(r'[^a-z0-9]', '', str(value).lower())
-        for value in values
-    }
-    required_keys = {
-        'buscoid',
-        'status',
-        'sequence',
-        'score',
-        'length',
-        'orthodburl',
-        'description',
-    }
-    return required_keys.issubset(normalized_values)
-
-
 def normalize_busco_table(src_path, dest_path):
-    header = None
-    src_path_lower = src_path.lower()
-    open_func = gzip.open if src_path_lower.endswith('.gz') else open
-    compression = 'gzip' if src_path_lower.endswith('.gz') else None
-    with open_func(src_path, 'rt', encoding='utf-8') as f:
-        for line in f:
-            if not line.startswith('#'):
-                continue
-            candidate = line.lstrip('#').strip()
-            candidate_fields = candidate.split('\t')
-            if _is_header_like_busco_row(candidate_fields):
-                header = candidate_fields
-    if header:
-        df = pandas.read_table(
-            src_path,
-            sep='\t',
-            header=None,
-            comment='#',
-            names=header,
-            dtype=str,
-            keep_default_na=False,
-            low_memory=False,
-            compression=compression,
-        )
-    else:
-        df = pandas.read_table(
-            src_path,
-            sep='\t',
-            header=None,
-            comment='#',
-            dtype=str,
-            keep_default_na=False,
-            low_memory=False,
-            compression=compression,
-        )
-        if df.shape[0] > 0 and _is_header_like_busco_row(df.iloc[0].tolist()):
-            inferred_header = [str(value) for value in df.iloc[0].tolist()]
-            df = df.iloc[1:, :].reset_index(drop=True)
-            if df.shape[0] == 0:
-                raise ValueError('BUSCO table is empty: {}'.format(src_path))
-            df.columns = inferred_header
-    if df.shape[0] == 0:
-        raise ValueError('BUSCO table is empty: {}'.format(src_path))
-    if not header and df.shape[1] == len(REQUIRED_COLUMNS):
-        df.columns = REQUIRED_COLUMNS
-    df = normalize_busco_columns(df)
-    df = df.loc[:, REQUIRED_COLUMNS]
+    df = read_busco_table(src_path)
     with open(dest_path, 'w', encoding='utf-8') as f:
         f.write('# Busco id\tStatus\tSequence\tScore\tLength\tOrthoDB url\tDescription\n')
         df.to_csv(f, sep='\t', index=False, header=False)
@@ -673,18 +569,6 @@ def resolve_busco_download_lock_path(args, lineage):
         args=args,
         lock_name='busco_{}'.format(lineage),
     )
-
-
-def _dir_has_entries(path_dir):
-    if os.path.islink(path_dir) or not os.path.isdir(path_dir):
-        return False
-    try:
-        with os.scandir(path_dir) as entries:
-            for _ in entries:
-                return True
-    except OSError:
-        return False
-    return False
 
 
 def _read_busco_expected_count(dataset_cfg):

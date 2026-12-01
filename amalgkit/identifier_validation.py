@@ -51,7 +51,8 @@ class TargetIdTracker:
         """Return identifiers already seen; callers check within-chunk duplicates."""
         if self._db is None and len(self._seen) + len(values) <= self.memory_limit:
             duplicates = self._seen.intersection(values)
-            self._seen.update(values)
+            if not duplicates:
+                self._seen.update(values)
             return duplicates
         if self._db is None:
             self._spill()

@@ -11,7 +11,7 @@ import pytest
 
 from amalgkit import quant
 from amalgkit.batch_effect_io import read_expression_matrix_tsv
-from amalgkit.cross_species_filter import _select_single_copy_orthogroups
+from amalgkit.cross_species_filter import _extract_ortholog_unaveraged_expression_table, _select_single_copy_orthogroups
 from amalgkit.cstmm_python import _get_df_exp_single_copy_ortholog, _read_est_counts
 from amalgkit.getfastq import sequence_extraction_private
 from amalgkit.getfastq_stats import read_getfastq_stats_row
@@ -187,7 +187,7 @@ def test_lexical_gene_ids_survive_merge_orthology_and_downstream_reads(tmp_path)
         assert reader(table_path).index.tolist() == ids
 
     orthogroup_path = tmp_path / 'orthogroups.tsv'
-    pandas.DataFrame({'busco_id': ['00001', '1', 'NA'], 'Species_alpha': ids}).to_csv(
+    pandas.DataFrame({'description': ['gene'] * 3, 'busco_id': ['00001', '1', 'NA'], 'Species_alpha': [' 0001, ', '1,-', ' , NA']}).to_csv(
         orthogroup_path, sep='\t', index=False,
     )
     genecount_path = tmp_path / 'genecount.tsv'
@@ -198,10 +198,28 @@ def test_lexical_gene_ids_survive_merge_orthology_and_downstream_reads(tmp_path)
     numpy.testing.assert_array_equal(joined.iloc[:, 0], [2, 3, 4])
     assert joined.index.tolist() == ['00001', '1', 'NA']
     selected = _select_single_copy_orthogroups(str(orthogroup_path), str(genecount_path), ['Species_alpha'])
-    assert selected['Species_alpha'].tolist() == ids
+    tables = {stage: {'Species_alpha': counts} for stage in ('uncorrected', 'corrected')}
+    extracted = _extract_ortholog_unaveraged_expression_table(selected, tables)
+    assert extracted['uncorrected'].iloc[:, 0].tolist() == [2, 3, 4]
 
     busco_path = tmp_path / 'busco.tsv'
     busco_path.write_text('00001\tComplete\t0001\t50\t100\t-\t-\n', encoding='utf-8')
     busco = read_busco_species_table(busco_path)
     assert busco.loc[0, 'sequence'] == '0001'
     assert busco.loc[0, 'busco_id'] == '00001'
+
+
+@pytest.mark.parametrize('header, rows, error', [
+    ('target_id\tR\tR', '0001\t1\t2', 'duplicate column'),
+    ('target_id\tR\t', '0001\t1\t2', 'empty column'),
+    ('target_id\tR', '0001\t1\n 0001 \t2', 'duplicate target_id'),
+])
+def test_count_consumers_reject_ambiguous_axes(tmp_path, header, rows, error):
+    from amalgkit.output_contracts import read_count_matrix
+    directory = tmp_path / 'Species_A'
+    directory.mkdir()
+    path = directory / 'Species_A_est_counts.tsv'
+    path.write_text(header + '\n' + rows + '\n')
+    for read in [lambda: _read_est_counts(tmp_path, 'Species_A'), lambda: read_count_matrix(path)]:
+        with pytest.raises(ValueError, match=error):
+            read()

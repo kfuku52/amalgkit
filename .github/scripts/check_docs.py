@@ -105,7 +105,9 @@ def check_documents(paths):
                     continue
                 option = re.fullmatch(r'`(--[\w_]+)`', cells[0])
                 value = re.fullmatch(r'`([\w.\-]+)`', cells[default_column])
-                if option and value and option[1] in options:
+                if option and option[1] not in options:
+                    errors.append(f'{path.relative_to(ROOT)}:{line_number}: unknown {command_name} option {option[1]}')
+                elif option and value:
                     default = options[option[1]].default
                     if str(default) != value[1]:
                         errors.append(f'{path.relative_to(ROOT)}:{line_number}: {option[1]} default '

@@ -4,12 +4,12 @@ from bisect import bisect_left
 def find_prefixed_entries(entries, prefix, entries_sorted=False):
     if entries_sorted:
         left = bisect_left(entries, prefix)
-        right = bisect_left(entries, prefix + '\uffff')
         matched = []
-        for i in range(left, right):
+        for i in range(left, len(entries)):
             entry = entries[i]
-            if entry.startswith(prefix):
-                matched.append(entry)
+            if not entry.startswith(prefix):
+                break
+            matched.append(entry)
         return matched
     return sorted([
         entry for entry in entries

@@ -4,12 +4,16 @@ import os
 import pandas
 from amalgkit.table_io import read_identifier_tsv
 import re
+import shlex
 
+from amalgkit.arg_utils import clone_namespace
+from amalgkit.command_context import PrefetchedDirEntries, QuantRuntimeContext
 from amalgkit.exceptions import AmalgkitExit
 from amalgkit.fastq_utils import validate_fastq_structure
 from amalgkit.getfastq_resume import GETFASTQ_COMPLETION_FILENAME
 from amalgkit.merge_plots import _collect_est_count_summaries
 from amalgkit.metadata_utils import (
+    metadata_species_token_map,
     get_newest_intermediate_file_extension,
     get_sra_stat,
     load_metadata,
@@ -18,6 +22,8 @@ from amalgkit.output_utils import atomic_output_path, atomic_write_dataframe
 from amalgkit.output_contracts import (
     BUSCO_REQUIRED_COLUMNS,
     validate_nonempty_table,
+    QUANT_ABUNDANCE_REQUIRED_COLUMNS,
+    QUANT_ABUNDANCE_NUMERIC_COLUMNS,
     validate_quant_run_info_json,
 )
 from amalgkit.parallel_utils import (
@@ -27,11 +33,21 @@ from amalgkit.parallel_utils import (
     validate_positive_int_option,
 )
 from amalgkit.prefix_utils import find_run_prefixed_entries
+from amalgkit.quant import (
+    AmbiguousQuantReferenceError,
+    OARFISH_SEQ_TECHS,
+    find_existing_quant_reference,
+    metadata_with_quant_input_sra_stats_for_tasks,
+    quant_index_species_tokens,
+    resolve_oarfish_seq_tech,
+    resolve_quant_backend,
+)
 from amalgkit.runtime_utils import (
+    normalize_species_token,
     resolve_species_token,
     safe_join_component,
     validate_safe_path_component,
-    validate_unique_species_tokens,
+    validate_unique_species_tokens as validate_unique_species_tokens,
 )
 
 MERGE_ROOT_OUTPUT_FILENAMES = [
@@ -45,8 +61,9 @@ MERGE_ROOT_OUTPUT_FILENAMES = [
     'merge_exclusion.pdf',
 ]
 
-QUANT_INDEX_SUFFIXES = ('.idx', '.mmi')
-QUANT_INDEX_TRAILING_STEM_SUFFIXES = ('.ont-cdna', '.ont-drna', '.pac-bio', '.pac-bio-hifi')
+_validate_nonempty_table = validate_nonempty_table
+
+QUANT_INDEX_SUFFIXES = ('.idx', '.mmi', '.sfi')
 QUANT_INDEX_READY_MARKER_SUFFIX = '.amalgkit.ready.json'
 
 
@@ -95,30 +112,7 @@ def _normalize_species_prefix(species, explicit_token=None):
 
 
 def _build_sanity_species_token_map(metadata, species_names=None):
-    names = metadata.df['scientific_name'].fillna('').astype(str).str.strip()
-    if 'species_token' in metadata.df.columns:
-        explicit_tokens = metadata.df['species_token'].fillna('').astype(str).str.strip()
-    else:
-        explicit_tokens = pandas.Series('', index=metadata.df.index)
-    validate_unique_species_tokens(
-        list(zip(names.tolist(), explicit_tokens.tolist())),
-        context='sanity output',
-    )
-    token_by_species = {}
-    for species, explicit_token in zip(names.tolist(), explicit_tokens.tolist()):
-        if species == '':
-            continue
-        token = _normalize_species_prefix(species, explicit_token)
-        previous_token = token_by_species.get(species)
-        if previous_token is not None and previous_token != token:
-            raise ValueError(
-                'Scientific name has conflicting species_token values: {} ({}, {})'.format(
-                    species,
-                    previous_token,
-                    token,
-                )
-            )
-        token_by_species[species] = token
+    token_by_species = metadata_species_token_map(metadata.df, context='sanity output')
     if species_names is None:
         return token_by_species
     selected_tokens = {}
@@ -132,13 +126,6 @@ def _build_sanity_species_token_map(metadata, species_names=None):
         selected_tokens[species] = token
     return selected_tokens
 
-
-def _get_species_prefix_candidates(species_or_prefix):
-    prefix = str(species_or_prefix).strip()
-    if prefix == '':
-        return []
-    normalized = _normalize_species_prefix(prefix)
-    return [normalized]
 
 def _should_log_per_item(args, num_items):
     if bool(getattr(args, 'quiet', False)):
@@ -256,17 +243,6 @@ def _build_getfastq_sra_stat_cache(sra_ids, metadata):
     return cache
 
 
-def _print_getfastq_missing_output_message(args, sra_id):
-    print("Could not find getfastq output for: ", sra_id, "\n")
-    print(
-        "Suggested command for rerun: getfastq -e email@adress.com --id ",
-        sra_id,
-        " -w ",
-        args.out_dir,
-        "--redo yes --gcp yes --aws yes --ncbi yes",
-    )
-
-
 def _check_single_getfastq_run(
     args,
     sra_id,
@@ -281,7 +257,7 @@ def _check_single_getfastq_run(
     run_files = run_files_map.get(sra_id)
     if (run_files is None) or (sra_id in non_dir_runs):
         if verbose_run_logs:
-            _print_getfastq_missing_output_message(args, sra_id)
+            print('Could not find getfastq output for:', sra_id)
         return False
 
     if isinstance(sra_stat_cache, dict):
@@ -449,30 +425,14 @@ def check_getfastq_outputs(args, sra_ids, metadata, output_dir):
         item_ids=data_unavailable,
         label="SRA IDs without getfastq output",
     )
-    if not data_unavailable:
+    if data_unavailable:
+        command = shlex.join(['amalgkit', 'rerun', '--out_dir', os.fspath(args.out_dir), '--check', 'getfastq'])
+        print('To rerun the missing getfastq outputs:', command)
+    else:
         txt = "The getfastq output files for all SRA IDs in --metadata ({}) were found."
         print(txt.format(args.metadata))
 
     return data_available, data_unavailable
-
-def _strip_quant_index_stem(entry_name):
-    stem = str(entry_name)
-    stem_lower = stem.lower()
-    for suffix in sorted(QUANT_INDEX_SUFFIXES, key=len, reverse=True):
-        if stem_lower.endswith(suffix):
-            stem = stem[:-len(suffix)]
-            stem_lower = stem_lower[:-len(suffix)]
-            break
-    for trailing_suffix in QUANT_INDEX_TRAILING_STEM_SUFFIXES:
-        if stem_lower.endswith(trailing_suffix):
-            stem = stem[:-len(trailing_suffix)]
-            break
-    return _normalize_species_prefix(stem)
-
-
-def _entry_matches_species_index(entry_name, prefix):
-    return _strip_quant_index_stem(entry_name) == _normalize_species_prefix(prefix)
-
 
 def _validate_index_ready_marker(index_path):
     marker_path = index_path + QUANT_INDEX_READY_MARKER_SUFFIX
@@ -484,7 +444,7 @@ def _validate_index_ready_marker(index_path):
         with open(marker_path, 'r', encoding='utf-8') as handle:
             payload = json.load(handle)
         stat_result = os.stat(index_path, follow_symlinks=False)
-        expected_backend = 'kallisto' if index_path.lower().endswith('.idx') else 'oarfish'
+        expected_backend = {'.idx': 'kallisto', '.mmi': 'oarfish', '.sfi': 'spearfish'}[os.path.splitext(index_path)[1].lower()]
         if not isinstance(payload, dict):
             return 'Index ready marker must contain a JSON object.'
         if payload.get('backend') != expected_backend:
@@ -500,69 +460,9 @@ def _validate_index_ready_marker(index_path):
                 or not str(reference_fingerprint.get('sha256', '')).strip()
             ):
                 return 'Index ready marker is missing its reference FASTA fingerprint.'
-    except (OSError, TypeError, ValueError, json.JSONDecodeError) as exc:
+    except (OSError, TypeError, ValueError, OverflowError) as exc:
         return 'Failed to validate index ready marker: {}'.format(exc)
     return ''
-
-
-def _find_index_files(index_entries, index_dir_path, prefix):
-    matched = [
-        entry for entry in index_entries
-        if _entry_matches_species_index(entry, prefix)
-        and str(entry).lower().endswith(QUANT_INDEX_SUFFIXES)
-    ]
-    return [
-        os.path.join(index_dir_path, entry)
-        for entry in matched
-        if not os.path.islink(os.path.join(index_dir_path, entry))
-        and os.path.isfile(os.path.join(index_dir_path, entry))
-        and os.path.getsize(os.path.join(index_dir_path, entry)) > 0
-    ]
-
-def _resolve_species_index_files(
-    species,
-    index_entries,
-    index_dir_path,
-    verbose_run_logs=True,
-    species_token=None,
-):
-    candidates = _get_species_prefix_candidates(
-        species if species_token is None else species_token
-    )
-    sci_name = candidates[0]
-    index_path = os.path.join(index_dir_path, sci_name + "*")
-    if verbose_run_logs:
-        print("\n")
-        print("Looking for index file {} for species {}".format(index_path, species))
-    for candidate in candidates:
-        index_files = _find_index_files(index_entries, index_dir_path, candidate)
-        if index_files:
-            if verbose_run_logs:
-                print("Found ", index_files, "!")
-            return index_files
-
-    if verbose_run_logs:
-        print("Could not find any index files for ", species)
-    return []
-
-
-def _classify_index_files(species, index_files, index_available, index_unavailable, verbose_run_logs):
-    if len(index_files) == 1:
-        index_available.append(species)
-        return False
-    if len(index_files) > 1:
-        if verbose_run_logs:
-            print(
-                "Multiple possible index files detected for ",
-                species,
-                ": ",
-                index_files,
-                ". Please keep only one index file per species.",
-            )
-        index_unavailable.append(species)
-        return True
-    index_unavailable.append(species)
-    return False
 
 
 def _check_single_quant_run(sra_id, quant_path, quant_run_files_map, non_dir_runs, verbose_run_logs):
@@ -592,107 +492,83 @@ def _check_single_quant_run(sra_id, quant_path, quant_run_files_map, non_dir_run
     return False
 
 
+def _inspect_quant_references(args, species_tokens, *, metadata=None, runs=(), metadata_path=''):
+    root = _resolve_sanity_check_path(args, 'index', 'index_dir')
+    entries = _list_root_entries(root)
+    context = QuantRuntimeContext(prefetched_index=PrefetchedDirEntries.from_entries(entries, root))
+    targets = {species: set() for species in species_tokens}
+    issues = []
+    if metadata is None:
+        # The public inventory helper can also be called without run metadata.
+        for required in targets.values():
+            required.update([('kallisto', None), ('spearfish', None)])
+            required.update(('oarfish', tech) for tech in OARFISH_SEQ_TECHS if tech != 'auto')
+    else:
+        selected = set(runs)
+        for run, species in metadata.df[['run', 'scientific_name']].itertuples(index=False, name=None):
+            run, species = str(run).strip(), str(species).strip()
+            if run not in selected or species not in targets:
+                continue
+            try:
+                run_metadata = metadata_with_quant_input_sra_stats_for_tasks(args, metadata, [(run, species)])
+                backend = resolve_quant_backend(args, run_metadata, run)
+                tech = resolve_oarfish_seq_tech(args, run_metadata, run) if backend == 'oarfish' else None
+                targets[species].add((backend, tech))
+            except (ValueError, OSError, AssertionError) as exc:
+                issues.append(_build_issue('index', 'error', 'invalid_metadata', 'species', species,
+                                           metadata_path, str(exc), 'review_metadata'))
+
+    def inspect(species):
+        token = species_tokens[species]
+        found = set()
+        problems = []
+        for backend, tech in sorted(targets[species]):
+            label = ' '.join(filter(None, (backend, tech)))
+            try:
+                reference = find_existing_quant_reference(args, token, backend, tech, context, verbose=False)
+                if reference is None:
+                    if metadata is None:
+                        continue
+                    raise FileNotFoundError(f'No {label} reference for {token} in {root}.')
+                found.add(reference)
+            except (OSError, ValueError) as exc:
+                issue_type = ('ambiguous_output' if isinstance(exc, AmbiguousQuantReferenceError) else
+                              'missing_output' if isinstance(exc, FileNotFoundError) else 'invalid_content')
+                action = 'review_or_cleanup' if issue_type == 'ambiguous_output' else 'rerun_index'
+                problems.append(_build_issue('index', 'error', issue_type, 'species', species,
+                                             root, f'{label}: {exc}', action))
+        if metadata is None and not found and not problems:
+            problems.append(_build_issue('index', 'error', 'missing_output', 'species', species, root,
+                                         f'No quant index found for {token}.', 'rerun_index'))
+        for path in sorted(found):
+            marker_error = _validate_index_ready_marker(path) if path.lower().endswith(QUANT_INDEX_SUFFIXES) else ''
+            if marker_error:
+                problems.append(_build_issue('index', 'error', 'invalid_content', 'species', species,
+                                             path + QUANT_INDEX_READY_MARKER_SUFFIX, marker_error, 'rerun_index'))
+            if metadata_path and _is_stale_output(metadata_path, path):
+                problems.append(_build_issue('index', 'warning', 'stale_output', 'species', species, path,
+                                             'Reference is older than the metadata file.', 'review_or_rerun'))
+        return problems
+
+    verbose = _should_log_per_item(args, len(targets))
+    _print_log_mode(args, len(targets), singular_label='species', plural_label='species')
+    workers = _resolve_sanity_workers(args=args, num_tasks=len(targets), verbose_run_logs=verbose)
+    results, failures = _run_sanity_tasks(list(targets), inspect, workers)
+    for species, exc in failures:
+        issues.append(_build_issue('index', 'error', 'invalid_content', 'species', species, root,
+                                   f'Failed to check quant reference: {exc}', 'review_or_cleanup'))
+    for species in targets:
+        issues.extend(results.get(species, []))
+    return issues
+
+
 def check_quant_index(args, uni_species, output_dir, species_token_by_name=None):
-    species_token_by_name = species_token_by_name or {}
-    if args.index_dir:
-        index_dir_path = args.index_dir
-    else:
-        index_dir_path = os.path.join(args.out_dir, "index")
-    index_unavailable = []
-    index_available = []
-    if os.path.exists(index_dir_path):
-        if not os.path.isdir(index_dir_path):
-            print("Could not find index directory ", index_dir_path, " . Did you provide the correct Path?")
-            print('Path exists but is not a directory: {}'.format(index_dir_path))
-            index_unavailable = list(uni_species)
-            _write_unavailable_items(
-                output_dir=output_dir,
-                filename="species_without_index.txt",
-                item_ids=index_unavailable,
-                label="species without index",
-            )
-            return index_available, index_unavailable
-        index_entries = sorted(os.listdir(index_dir_path))
-        species_items = list(uni_species)
-        verbose_run_logs = _should_log_per_item(args, len(species_items))
-        _print_log_mode(args, len(species_items), singular_label='species', plural_label='species')
-        ambiguous_species = []
-        if verbose_run_logs:
-            for species in species_items:
-                index_files = _resolve_species_index_files(
-                    species=species,
-                    index_entries=index_entries,
-                    index_dir_path=index_dir_path,
-                    verbose_run_logs=verbose_run_logs,
-                    species_token=species_token_by_name.get(species),
-                )
-                is_ambiguous = _classify_index_files(
-                    species=species,
-                    index_files=index_files,
-                    index_available=index_available,
-                    index_unavailable=index_unavailable,
-                    verbose_run_logs=verbose_run_logs,
-                )
-                if is_ambiguous:
-                    ambiguous_species.append(species)
-        else:
-            max_workers = _resolve_sanity_workers(args=args, num_tasks=len(species_items), verbose_run_logs=verbose_run_logs)
-            if max_workers > 1:
-                print(
-                    'Checking index inputs for {:,} species with {:,} parallel worker(s).'.format(
-                        len(species_items),
-                        max_workers,
-                    ),
-                    flush=True,
-                )
-            results_by_species, failures = _run_sanity_tasks(
-                task_items=species_items,
-                task_fn=lambda species: _resolve_species_index_files(
-                    species=species,
-                    index_entries=index_entries,
-                    index_dir_path=index_dir_path,
-                    verbose_run_logs=False,
-                    species_token=species_token_by_name.get(species),
-                ),
-                max_workers=max_workers,
-            )
-            for species, _exc in failures:
-                results_by_species[species] = []
-            for species in species_items:
-                is_ambiguous = _classify_index_files(
-                    species=species,
-                    index_files=results_by_species.get(species, []),
-                    index_available=index_available,
-                    index_unavailable=index_unavailable,
-                    verbose_run_logs=False,
-                )
-                if is_ambiguous:
-                    ambiguous_species.append(species)
-            if ambiguous_species:
-                print(
-                    'Multiple possible index files detected for {:,} species. '
-                    'Please keep only one index file per species.'.format(len(ambiguous_species))
-                )
-
-        _write_unavailable_items(
-            output_dir=output_dir,
-            filename="species_without_index.txt",
-            item_ids=index_unavailable,
-            label="species without index",
-        )
-        if not index_unavailable:
-            print("index found for all species in --metadata ({})".format(args.metadata))
-    else:
-        print("Could not find index directory ", index_dir_path, " . Did you provide the correct Path?")
-        index_unavailable = list(uni_species)
-        _write_unavailable_items(
-            output_dir=output_dir,
-            filename="species_without_index.txt",
-            item_ids=index_unavailable,
-            label="species without index",
-        )
-
-    return index_available, index_unavailable
+    tokens = {species: (species_token_by_name or {}).get(species, species) for species in uni_species}
+    issues = _inspect_quant_references(args, tokens)
+    missing = set(_collect_error_targets(issues, 'species'))
+    unavailable = [name for name in tokens if name in missing]
+    _write_unavailable_items(output_dir, 'species_without_index.txt', unavailable, 'species without index')
+    return [name for name in tokens if name not in missing], unavailable
 
 
 def check_quant_output(args, sra_ids, output_dir):
@@ -1052,41 +928,6 @@ def _list_root_entries(root_path):
         return []
     with os.scandir(root_path) as entries:
         return sorted([entry.name for entry in entries if not entry.name.startswith('.')])
-
-
-def _read_tsv_head(path, nrows=5, comment=None):
-    return pandas.read_csv(
-        path,
-        sep='\t',
-        header=0,
-        comment=comment,
-        nrows=nrows,
-        low_memory=False,
-    )
-
-
-def _validate_nonempty_table(
-    path,
-    required_columns,
-    context,
-    comment=None,
-    require_data_rows=True,
-    require_non_target_columns=False,
-    numeric_nonnegative_columns=(),
-):
-    return validate_nonempty_table(
-        path=path,
-        required_columns=required_columns,
-        context=context,
-        comment=comment,
-        require_data_rows=require_data_rows,
-        require_non_target_columns=require_non_target_columns,
-        numeric_nonnegative_columns=numeric_nonnegative_columns,
-    )
-
-
-def _validate_quant_run_info_json(path):
-    return validate_quant_run_info_json(path)
 
 
 def _validate_fastq_file(path):
@@ -1567,10 +1408,10 @@ def _validate_quant_content(sra_id, root_path, metadata_path):
     run_info_path = os.path.join(root_path, sra_id, sra_id + '_run_info.json')
     abundance_error = _validate_nonempty_table(
         abundance_path,
-        required_columns=['target_id', 'length', 'eff_length', 'est_counts', 'tpm'],
+        required_columns=QUANT_ABUNDANCE_REQUIRED_COLUMNS,
         context='quant abundance table {}'.format(abundance_path),
         require_data_rows=True,
-        numeric_nonnegative_columns=['length', 'eff_length', 'est_counts', 'tpm'],
+        numeric_nonnegative_columns=QUANT_ABUNDANCE_NUMERIC_COLUMNS,
     )
     if abundance_error != '':
         issues.append(_build_issue(
@@ -1583,7 +1424,7 @@ def _validate_quant_content(sra_id, root_path, metadata_path):
             message=abundance_error,
             suggested_action='rerun_quant',
         ))
-    run_info_error = _validate_quant_run_info_json(run_info_path)
+    run_info_error = validate_quant_run_info_json(run_info_path, expected_run=sra_id)
     if run_info_error != '':
         issues.append(_build_issue(
             check_name='quant',
@@ -1642,130 +1483,33 @@ def run_sanity_check_quant(args, metadata, uni_species, sra_ids, output_dir, met
     return row, issues
 
 
-def _matches_any_species_index(entry_name, species_values):
-    candidate_name = str(entry_name)
-    if candidate_name.endswith(QUANT_INDEX_READY_MARKER_SUFFIX):
-        candidate_name = candidate_name[:-len(QUANT_INDEX_READY_MARKER_SUFFIX)]
-    for species in species_values:
-        candidates = _get_species_prefix_candidates(species)
-        for candidate in candidates:
-            if _entry_matches_species_index(candidate_name, candidate):
-                return True
-    return False
-
-
 def run_sanity_check_index(args, metadata, uni_species, sra_ids, output_dir, metadata_path):
-    _ = sra_ids
     root_path = _resolve_sanity_check_path(args, 'index', 'index_dir')
-    checked_species = [str(species).strip() for species in list(uni_species)]
-    species_token_by_name = _build_sanity_species_token_map(metadata, checked_species)
-    _available, unavailable = check_quant_index(
-        args,
-        uni_species,
-        output_dir,
-        species_token_by_name=species_token_by_name,
-    )
-    issues = []
-    if os.path.isdir(root_path):
-        index_entries = sorted(os.listdir(root_path))
-        for species in checked_species:
-            index_files = _resolve_species_index_files(
-                species=species,
-                index_entries=index_entries,
-                index_dir_path=root_path,
-                verbose_run_logs=False,
-                species_token=species_token_by_name[species],
-            )
-            if len(index_files) == 0:
-                issues.append(_build_issue(
-                    check_name='index',
-                    severity='error',
-                    issue_type='missing_output',
-                    target_type='species',
-                    target_id=species,
-                    path=os.path.join(root_path, species_token_by_name[species]),
-                    message='No index file matched this species.',
-                    suggested_action='rerun_index',
-                ))
-                continue
-            if len(index_files) > 1:
-                issues.append(_build_issue(
-                    check_name='index',
-                    severity='error',
-                    issue_type='ambiguous_output',
-                    target_type='species',
-                    target_id=species,
-                    path=index_files[0],
-                    message='Multiple index files matched this species: {}'.format(', '.join(index_files)),
-                    suggested_action='review_or_cleanup',
-                ))
-                continue
-            index_path = index_files[0]
-            if os.path.getsize(index_path) <= 0:
-                issues.append(_build_issue(
-                    check_name='index',
-                    severity='error',
-                    issue_type='invalid_content',
-                    target_type='species',
-                    target_id=species,
-                    path=index_path,
-                    message='Index file is empty.',
-                    suggested_action='rerun_index',
-                ))
-            marker_error = _validate_index_ready_marker(index_path)
-            if marker_error != '':
-                issues.append(_build_issue(
-                    check_name='index',
-                    severity='error',
-                    issue_type='invalid_content',
-                    target_type='species',
-                    target_id=species,
-                    path=index_path + QUANT_INDEX_READY_MARKER_SUFFIX,
-                    message=marker_error,
-                    suggested_action='rerun_index',
-                ))
-            if _is_stale_output(metadata_path, index_path):
-                issues.append(_build_issue(
-                    check_name='index',
-                    severity='warning',
-                    issue_type='stale_output',
-                    target_type='species',
-                    target_id=species,
-                    path=index_path,
-                    message='Index file is older than the metadata file.',
-                    suggested_action='review_or_rerun',
-                ))
-        for entry_name in _list_root_entries(root_path):
-            entry_path = os.path.join(root_path, entry_name)
-            if os.path.isdir(entry_path):
-                continue
-            if _matches_any_species_index(
-                entry_name,
-                species_token_by_name.values(),
-            ):
-                continue
-            issues.append(_build_issue(
-                check_name='index',
-                severity='warning',
-                issue_type='orphan_output',
-                target_type='file',
-                target_id=entry_name,
-                path=entry_path,
-                message='Index file does not match any species from the filtered metadata.',
-                suggested_action='review_or_cleanup',
-            ))
-    else:
-        for species in checked_species:
-            issues.append(_build_issue(
-                check_name='index',
-                severity='error',
-                issue_type='missing_output',
-                target_type='species',
-                target_id=species,
-                path=root_path,
-                message='Index directory was not found.',
-                suggested_action='rerun_index',
-            ))
+    checked_species = [str(species).strip() for species in uni_species]
+    token_map = quant_index_species_tokens(metadata)
+    tokens = {species: token_map[species] for species in checked_species}
+    reference_args = clone_namespace(args, quant_backend=getattr(args, 'quant_backend', 'auto'),
+                                     fasta_dir=getattr(args, 'fasta_dir', 'inferred'))
+    issues = _inspect_quant_references(reference_args, tokens, metadata=metadata, runs=sra_ids, metadata_path=metadata_path)
+    unavailable = _collect_error_targets(issues, 'species')
+    _write_unavailable_items(output_dir, 'species_without_index.txt', unavailable, 'species without index')
+
+    stems = {normalize_species_token(token) for token in tokens.values()}
+    for entry in _list_root_entries(root_path):
+        path = os.path.join(root_path, entry)
+        if os.path.isdir(path):
+            continue
+        stem, suffix = os.path.splitext(entry.removesuffix(QUANT_INDEX_READY_MARKER_SUFFIX))
+        if suffix.lower() == '.mmi':
+            stem = re.sub(r'\.(?:' + '|'.join(OARFISH_SEQ_TECHS[1:]) + r')$', '', stem, flags=re.IGNORECASE)
+        if suffix.lower() in QUANT_INDEX_SUFFIXES:
+            try:
+                if normalize_species_token(stem) in stems:
+                    continue
+            except ValueError:
+                pass  # An invalid stem is reported below as an orphan.
+        issues.append(_build_issue('index', 'warning', 'orphan_output', 'file', entry, path,
+                                   'Index file does not match any species from the filtered metadata.', 'review_or_cleanup'))
     rerun_manifest_path = _write_manifest(
         output_dir,
         'rerun_index_species.txt',
@@ -1805,6 +1549,7 @@ def _validate_merge_species_tables(
             context='merge table {}'.format(table_path),
             require_data_rows=True,
             require_non_target_columns=True,
+            numeric_nonnegative_columns=None,
         )
         if table_error != '':
             issues.append(_build_issue(

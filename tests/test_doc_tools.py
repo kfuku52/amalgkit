@@ -19,10 +19,12 @@ def test_documentation_checker_reports_bad_cli_default_and_links(tmp_path):
     page.write_text(
         '```bash\namalgkit finalize --no_such_option yes\n```\n'
         '| Option | Default |\n| --- | --- |\n| `--seed` | `auto` |\n'
+        '| `--removed_flag` | inferred |\n'
         '[Missing](./Missing)\n[Bad heading](./Target#absent)\n')
     (wiki / 'Target.md').write_text('# Present\n')
     errors, counts = check([page])
-    assert len(errors) == 4
+    assert len(errors) == 5
+    assert any('unknown finalize option --removed_flag' in error for error in errors)
     assert any('--seed default' in error for error in errors)
     assert counts == {'commands': 1, 'defaults': 1, 'links': 2}
 

@@ -18,7 +18,7 @@ from amalgkit.cli_utils import strtobool
 from amalgkit.download_utils import get_ncbi_taxonomy
 from amalgkit.exceptions import AmalgkitExit
 from amalgkit.output_utils import atomic_write_dataframe
-from amalgkit.runtime_utils import validate_unique_run_ids
+from amalgkit.runtime_utils import build_species_token_map, validate_unique_run_ids
 from amalgkit.parallel_utils import (
     is_auto_parallel_option,
     run_tasks_with_optional_threads,
@@ -941,6 +941,15 @@ class Metadata:
         index_sort = pivot_reduced.count(axis='columns').sort_values(ascending=False).index
         pivot_reduced = pivot_reduced.loc[index_sort, column_sort]
         return pivot_reduced
+
+
+def metadata_species_token_map(frame, context):
+    """Resolve each distinct name/token pair, including conflicting assignments."""
+    if 'species_token' in frame:
+        pairs = frame[['scientific_name', 'species_token']].fillna('').astype(str).drop_duplicates()
+        return build_species_token_map(pairs['scientific_name'], pairs['species_token'], context=context)
+    names = frame['scientific_name'].fillna('').astype(str).drop_duplicates()
+    return build_species_token_map(names, context=context)
 
 
 def load_metadata(args, dir_subcommand='metadata', batch_scope='run'):

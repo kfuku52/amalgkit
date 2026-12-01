@@ -78,6 +78,12 @@ Using BUSCO tables:
 amalgkit cstmm --out_dir ./ --dir_busco ./busco
 ```
 
+CSTMM and csfilter count comma-separated gene IDs after trimming whitespace.
+Empty elements and standalone `-` are missing. For example, `gene,` has one
+copy and `,` has zero. Identifiers such as `0001`, `NA` and `gene-name` retain
+their spelling. Recompute the gene-count table and downstream results if an
+earlier analysis included empty list elements.
+
 Using an orthogroup table:
 
 ```bash

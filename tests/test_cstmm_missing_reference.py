@@ -203,7 +203,7 @@ def test_cstmm_rejects_empty_target_ids_without_treating_literal_na_as_missing(t
     directory.mkdir()
     path = directory / 'Species_A_est_counts.tsv'
     path.write_text(f'target_id\tR1\n{target_id}\t10\nNA\t20\n')
-    with pytest.raises(ValueError, match='nonempty target IDs'):
+    with pytest.raises(ValueError, match='missing target_id values'):
         _read_est_counts(tmp_path, 'Species_A')
     path.write_text('target_id\tR1\n001\t10\nNA\t20\n')
     counts = _read_est_counts(tmp_path, 'Species_A')

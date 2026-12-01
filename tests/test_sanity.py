@@ -100,6 +100,17 @@ class TestSanitySummaryRow:
         assert row['available_count'] == 0
 
 
+def test_merge_sanity_reports_bad_measurements_after_preview(tmp_path):
+    from amalgkit.sanity import _validate_merge_species_tables
+
+    for metric, bad_value in [('eff_length', '-1'), ('est_counts', 'NA'), ('tpm', 'broken')]:
+        path = tmp_path / f'A_{metric}.tsv'
+        path.write_text('target_id\t0001\n' + ''.join(f'tx{i}\t1\n' for i in range(6)) + f'NA\t{bad_value}\n')
+    issues = _validate_merge_species_tables('A', str(tmp_path), str(tmp_path / 'metadata.tsv'))
+    assert len(issues) == 3
+    assert all(issue['issue_type'] == 'invalid_content' and '0001' in issue['message'] for issue in issues)
+
+
 def test_table_validator_scans_numeric_values_after_first_five_rows(tmp_path):
     abundance_path = tmp_path / 'abundance.tsv'
     pandas.DataFrame({
@@ -694,9 +705,12 @@ class TestCheckGetfastqOutputs:
         assert avail == ['SRR001']
         assert unavail == []
 
-    def test_creates_missing_output_dir_for_getfastq_unavailable_report(self, tmp_path, sample_metadata):
+    def test_creates_missing_output_dir_for_getfastq_unavailable_report(self, tmp_path, sample_metadata, capsys):
+        import shlex
+        from amalgkit.main import build_main_parser
+
         class Args:
-            out_dir = str(tmp_path)
+            out_dir = str(tmp_path / 'work space')
             getfastq_dir = None
             metadata = 'metadata.tsv'
 
@@ -709,6 +723,10 @@ class TestCheckGetfastqOutputs:
         assert unavail == ['SRR001']
         assert output_dir.exists()
         assert (output_dir / 'SRA_IDs_without_fastq.txt').exists()
+        command = capsys.readouterr().out.split('To rerun the missing getfastq outputs: ')[1].strip()
+        executable, subcommand, *options = shlex.split(command)
+        args = build_main_parser().parse_args([subcommand, *options])
+        assert (executable, subcommand, args.check, args.out_dir) == ('amalgkit', 'rerun', 'getfastq', Args.out_dir)
 
     def test_uses_parallel_workers_when_logs_suppressed(self, tmp_path, sample_metadata, monkeypatch):
         class Args:
@@ -757,7 +775,8 @@ class TestCheckGetfastqOutputs:
 # ---------------------------------------------------------------------------
 
 class TestCheckQuantIndex:
-    def test_index_found(self, tmp_path):
+    @pytest.mark.parametrize('suffix', ['idx', 'sfi'])
+    def test_index_found(self, tmp_path, suffix):
         """Index file is found for a species."""
         class Args:
             out_dir = str(tmp_path)
@@ -765,7 +784,7 @@ class TestCheckQuantIndex:
             metadata = 'metadata.tsv'
         index_dir = tmp_path / 'index'
         index_dir.mkdir()
-        (index_dir / 'Homo_sapiens.idx').write_text('ready')
+        (index_dir / ('Homo_sapiens.' + suffix)).write_text('ready')
         output_dir = tmp_path / 'sanity'
         output_dir.mkdir()
         avail, unavail = check_quant_index(
@@ -864,8 +883,8 @@ class TestCheckQuantIndex:
         assert avail == []
         assert unavail == ['Homo sapiens']
 
-    def test_marks_species_unavailable_when_multiple_exact_index_files_match(self, tmp_path):
-        """Ambiguous exact species index matches should be treated as unavailable."""
+    def test_inventory_accepts_coexisting_backend_specific_indices(self, tmp_path):
+        """Indices for different backend targets can coexist."""
         class Args:
             out_dir = str(tmp_path)
             index_dir = None
@@ -873,13 +892,13 @@ class TestCheckQuantIndex:
         index_dir = tmp_path / 'index'
         index_dir.mkdir()
         (index_dir / 'Homo_sapiens.idx').write_text('ready')
-        (index_dir / 'Homo_sapiens.mmi').write_text('ready')
+        (index_dir / 'Homo_sapiens.ont-cdna.mmi').write_text('ready')
         output_dir = tmp_path / 'sanity'
         output_dir.mkdir()
         avail, unavail = check_quant_index(
             Args(), np.array(['Homo sapiens']), str(output_dir))
-        assert avail == []
-        assert unavail == ['Homo sapiens']
+        assert avail == ['Homo sapiens']
+        assert unavail == []
 
     def test_does_not_match_similar_species_prefix(self, tmp_path):
         class Args:
@@ -1505,6 +1524,7 @@ def test_index_sanity_honors_explicit_species_token_and_ready_marker(tmp_path):
         'run': 'R1',
         'scientific_name': 'Species A',
         'species_token': 'custom-token',
+        'platform': 'ILLUMINA',
     }]))
     args = make_sanity_args(tmp_path, index_dir=str(index_dir))
 
@@ -1575,3 +1595,44 @@ def test_getfastq_content_requires_removal_sentinel(tmp_path, monkeypatch, senti
     else:
         assert len(issues) == 1
         assert issues[0]['issue_type'] == 'invalid_content'
+
+
+def test_index_check_cli_resolves_each_selected_run(tmp_path):
+    from amalgkit.main import build_main_parser
+
+    metadata = tmp_path / 'metadata.tsv'
+    metadata.write_text(
+        'run\tscientific_name\tplatform\texclusion\n'
+        '0001\tSpecies alpha\tILLUMINA\tno\n'
+        'NA\tSpecies alpha\tOXFORD_NANOPORE\tno\n'
+    )
+    index_dir = tmp_path / 'indices'
+    index_dir.mkdir()
+    (index_dir / 'Species_alpha.idx').write_text('short')
+    (index_dir / 'Species_alpha.pac-bio.mmi').write_text('another technology')
+    parser = build_main_parser()
+
+    def check(*options):
+        args = parser.parse_args(['sanity', '--out_dir', str(tmp_path), '--metadata', str(metadata),
+                                  '--index_dir', str(index_dir), '--check', 'index', *options])
+        sanity_main(args)
+        report = json.loads((tmp_path / 'sanity' / 'sanity_report.json').read_text())
+        return [issue['issue_type'] for issue in report['issues'] if issue['severity'] == 'error']
+
+    assert check('--run', '0001') == []
+    assert check() == ['missing_output']
+    assert check('--quant_backend', 'kallisto') == []
+    (index_dir / 'Species_alpha.ont-cdna.mmi').write_text('long')
+    assert check() == []
+    alias = index_dir / 'Species__alpha.ont-cdna.mmi'
+    alias.write_text('duplicate')
+    assert check('--run', 'NA') == ['ambiguous_output']
+
+    fasta_dir = tmp_path / 'references'
+    fasta_dir.mkdir()
+    (fasta_dir / 'Species_alpha.fa').write_text('>tx\nACGT\n')
+    spearfish = ['--run', 'NA', '--oarfish_options=--mapper=spearfish', '--fasta_dir', str(fasta_dir)]
+    assert check(*spearfish) == []
+    (index_dir / 'Species_alpha.sfi').write_text('prebuilt')
+    (index_dir / 'Species__alpha.sfi').write_text('duplicate')
+    assert check(*spearfish) == ['ambiguous_output']

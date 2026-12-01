@@ -24,6 +24,18 @@ from amalgkit.quant import (
 from amalgkit.util import Metadata
 
 
+def test_quant_rejects_distinct_species_tokens_with_the_same_index_stem():
+    metadata = Metadata.from_DataFrame(pandas.DataFrame({
+        'run': ['R1', 'R2'],
+        'scientific_name': ['Species one', 'Species two'],
+        'species_token': ['A__B', 'A_B'],
+        'is_sampled': ['yes', 'yes'],
+        'exclusion': ['no', 'no'],
+    }))
+    with pytest.raises(ValueError, match='colliding quant index tokens'):
+        build_quant_tasks(metadata)
+
+
 def write_valid_quant_outputs(output_dir, sra_id='SRR001', target_id='tx1'):
     os.makedirs(output_dir, exist_ok=True)
     pandas.DataFrame([{

@@ -20,8 +20,9 @@ def test_inventory_retains_every_lexical_identifier_across_batches(limit):
         assert tracker.add(['new']) == {'new'}
 
 
-def test_spilled_duplicate_batch_does_not_insert_any_new_ids():
-    with TargetIdTracker(memory_limit=2) as tracker:
+@pytest.mark.parametrize('limit', [2, 50000])
+def test_duplicate_batch_does_not_insert_any_new_ids(limit):
+    with TargetIdTracker(memory_limit=limit) as tracker:
         assert tracker.add(['first', 'last', 'NA']) == set()
         values = [f'new_{i}' for i in range(1601)]
         values[501], values[1500] = 'first', 'last'

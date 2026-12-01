@@ -177,6 +177,8 @@ def load_merged_per_species_metadata(per_species_dir):
 
 
 def prepare_output_dir(path_dir, redo=False):
+    warnings.warn('prepare_output_dir is deprecated and will be removed in the next compatibility-breaking release.',
+                  DeprecationWarning, stacklevel=2)
     if os.path.lexists(path_dir):
         if not redo:
             raise FileExistsError('Output already exists. Use --redo yes to overwrite: {}'.format(path_dir))
@@ -258,6 +260,8 @@ def staged_output_dir(target_dir, redo=False, prefix='amalgkit_stage_'):
 
 
 def copy_per_species_plots(per_species_dir, dst_plot_dir):
+    warnings.warn('copy_per_species_plots is deprecated and will be removed in the next compatibility-breaking release.',
+                  DeprecationWarning, stacklevel=2)
     os.makedirs(dst_plot_dir, exist_ok=True)
     if not os.path.isdir(per_species_dir):
         return

@@ -81,3 +81,7 @@ If you already have compatible per-species BUSCO full tables, you can skip this 
 amalgkit cstmm --out_dir ./ --dir_busco ./busco
 amalgkit csfilter --out_dir ./ --dir_busco ./busco
 ```
+
+If any selected species table is unreadable, aggregation reports the filenames
+and reasons and preserves the previous aggregate. Correct the files or supply a
+directory containing just the species intended for this analysis.

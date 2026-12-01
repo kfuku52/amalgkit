@@ -109,6 +109,25 @@ class TestMergeFastpStatsIntoMetadata:
         assert metadata.df.loc[0, 'percent_rrna_filtered'] == pytest.approx(16.6667)
         assert metadata.df.loc[0, 'percent_contam_filtered'] == pytest.approx(10.0)
 
+    def test_reimport_stats_from_saved_metadata(self, tmp_path):
+        metadata = Metadata.from_DataFrame(pandas.DataFrame({'run': ['R1', 'R2'], 'bp_dumped': ['8', '7']}))
+        directory = tmp_path / 'getfastq' / 'R1'
+        directory.mkdir(parents=True)
+        (directory / 'getfastq_stats.tsv').write_text('run\tbp_dumped\nR1\t12\n')
+        merge_fastp_stats_into_metadata(metadata, str(tmp_path), max_workers=1)
+        assert pandas.to_numeric(metadata.df['bp_dumped']).tolist() == [12, 7]
+
+    def test_only_imports_stats_for_the_requested_lexical_run(self, tmp_path):
+        metadata = Metadata.from_DataFrame(pandas.DataFrame({'run': ['0001', 'NA']}))
+        for run in metadata.df['run']:
+            directory = tmp_path / 'getfastq' / run
+            directory.mkdir(parents=True)
+            (directory / 'getfastq_stats.tsv').write_text('run\tbp_dumped\n1\t1000\n0001\t7\n')
+        with pytest.warns(UserWarning, match='Run identity mismatch'):
+            merge_fastp_stats_into_metadata(metadata, str(tmp_path), max_workers=1)
+        assert metadata.df.loc[0, 'bp_dumped'] == 7
+        assert pandas.isna(metadata.df.loc[1, 'bp_dumped'])
+
     def test_rejects_metadata_without_run_column(self, tmp_path):
         metadata = Metadata.from_DataFrame(pandas.DataFrame({
             'scientific_name': ['sp1'],
@@ -464,7 +483,7 @@ def test_merge_species_quant_tables_parallel_reads(tmp_path, monkeypatch):
     n = merge_species_quant_tables('Species A', metadata, str(quant_dir), str(merge_dir))
 
     assert n == 2
-    assert observed['max_workers'] == 2
+    assert observed['max_workers'] == 1
     assert (merge_dir / 'Species_A' / 'Species_A_tpm.tsv').exists()
 
 
@@ -745,7 +764,7 @@ def test_merge_main_parallel_species_jobs(tmp_path, monkeypatch):
     args = SimpleNamespace(out_dir=str(out_dir), internal_jobs=2, metadata='inferred')
     processed = []
 
-    def fake_merge_species(sp, metadata=None, quant_dir=None, merge_dir=None, run_abundance_paths=None, allow_legacy_kallisto=False):
+    def fake_merge_species(sp, metadata=None, quant_dir=None, merge_dir=None, run_abundance_paths=None, **options):
         processed.append(sp)
         return 1
 
@@ -771,7 +790,8 @@ def test_merge_main_cpu_budget_caps_species_jobs_to_serial(tmp_path, monkeypatch
     args = SimpleNamespace(out_dir=str(out_dir), internal_jobs=4, internal_cpu_budget=1, metadata='inferred')
     processed = []
 
-    def fake_merge_species(sp, metadata=None, quant_dir=None, merge_dir=None, run_abundance_paths=None, allow_legacy_kallisto=False):
+    def fake_merge_species(sp, metadata=None, quant_dir=None, merge_dir=None, run_abundance_paths=None, **options):
+        assert options['read_workers'] == 1
         processed.append(sp)
         return 1
 
@@ -821,7 +841,7 @@ def test_merge_main_prunes_stale_species_outputs(tmp_path, monkeypatch):
     }))
     args = SimpleNamespace(out_dir=str(out_dir), internal_jobs=1, metadata='inferred')
 
-    def fake_merge_species(sp, metadata=None, quant_dir=None, merge_dir=None, run_abundance_paths=None, allow_legacy_kallisto=False):
+    def fake_merge_species(sp, metadata=None, quant_dir=None, merge_dir=None, run_abundance_paths=None, **options):
         _ = (metadata, quant_dir, run_abundance_paths)
         species_dir = os.path.join(merge_dir, sp.replace(' ', '_'))
         os.makedirs(species_dir, exist_ok=True)

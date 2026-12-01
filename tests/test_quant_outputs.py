@@ -10,6 +10,7 @@ import pandas
 
 from amalgkit.output_utils import atomic_output_path
 from amalgkit.quant import (
+    _commit_index_with_ready_marker,
     _is_ready_index_file,
     _safely_remove_quant_fastq_files,
     _write_index_ready_marker,
@@ -19,6 +20,40 @@ from amalgkit.quant import (
     adapt_oarfish_outputs,
 )
 from amalgkit.util import Metadata
+
+
+@pytest.mark.parametrize('rollback_failure', [False, True])
+def test_interrupted_index_publication_preserves_prior_index(tmp_path, monkeypatch, rollback_failure):
+    index = tmp_path / 'ref.idx'
+    marker = tmp_path / 'ref.idx.amalgkit.ready.json'
+    index.write_bytes(b'old index')
+    marker.write_bytes(b'old marker')
+    replace = os.replace
+    from tempfile import TemporaryDirectory
+    with TemporaryDirectory(dir=tmp_path) as build:
+        staged = pathlib.Path(build) / index.name
+        staged_marker = pathlib.Path(build) / marker.name
+        staged.write_bytes(b'new index')
+        staged_marker.write_bytes(b'new marker')
+
+        def interrupt_publication(src, dst):
+            if rollback_failure and pathlib.Path(dst) == index and pathlib.Path(src) != staged:
+                raise OSError('rollback failure')
+            replace(src, dst)
+            if pathlib.Path(src) == staged_marker:
+                raise KeyboardInterrupt
+
+        monkeypatch.setattr(os, 'replace', interrupt_publication)
+        with pytest.raises(KeyboardInterrupt) as exc:
+            _commit_index_with_ready_marker(str(staged), str(index), str(staged_marker))
+    assert marker.read_bytes() == b'old marker'
+    if rollback_failure:
+        backup, = tmp_path.glob('.amalgkit_index_backup_*')
+        assert (backup / index.name).read_bytes() == b'old index'
+        assert str(backup) in '\n'.join(exc.value.__notes__)
+    else:
+        assert index.read_bytes() == b'old index'
+        assert set(tmp_path.iterdir()) == {index, marker}
 
 
 def write_valid_quant_outputs(output_dir, sra_id='SRR001', target_id='tx1'):

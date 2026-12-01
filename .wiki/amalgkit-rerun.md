@@ -3,6 +3,8 @@
 `amalgkit rerun` reads `sanity_report.json`, resolves failed pipeline targets, and reruns selected commands.
 
 It also writes a manifest so the rerun plan can be inspected or archived.
+For index or quant repairs, repeat any `--quant_backend`, `--oarfish_seq_tech`,
+`--oarfish_options` and reference path (`--index_dir`, `--fasta_dir`) overrides used for the original run.
 
 For changes to single-end fragment parameters, invoke `quant --redo yes` with
 the intended settings explicitly, then rebuild affected downstream results.
@@ -113,5 +115,6 @@ amalgkit rerun --out_dir ./ --manifest none
 - Use `--include_warnings yes` when the goal is to regenerate warning-level missing summaries, not only failed core outputs.
 - Report targets are intersected with the current metadata before execution, so
   runs or species removed since the report was generated are skipped.
+- Supply the original `--lineage` and any `--tool` or `--tool_args` overrides when rerunning species BUSCO tables. A summary-only repair reads existing tables.
 - BUSCO repairs are staged and replace the existing BUSCO directory only after
   all requested species work and the summary plot complete.

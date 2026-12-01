@@ -68,6 +68,8 @@ def test_identifier_reader_preserves_na_ids_without_changing_numeric_na(tmp_path
         ('[]', 'must contain an object'),
         ('{', 'Failed to read'),
         ('{}', 'missing'),
+        ('{"p_pseudoaligned":true}', 'invalid'),
+        ('{"p_pseudoaligned":' + '9' * 500 + '}', 'invalid'),
         ('{"p_pseudoaligned": null}', 'invalid'),
         ('{"p_pseudoaligned": -1}', 'out-of-range'),
         ('{"p_pseudoaligned": NaN}', 'out-of-range'),
@@ -84,3 +86,12 @@ def test_run_info_reports_unreadable_file(tmp_path, monkeypatch):
         raise PermissionError('read denied')
     monkeypatch.setattr('builtins.open', denied)
     assert 'Failed to read quant run info JSON: read denied' == output_contracts.validate_quant_run_info_json(str(tmp_path / 'info.json'))
+
+
+def test_streamed_matrix_rejects_extra_field_after_preview(tmp_path):
+    path = tmp_path / 'counts.tsv'
+    path.write_text('target_id\tR1\nt1\t1\nt2\t2\t3\n')
+    error = output_contracts.validate_nonempty_table(
+        str(path), ['target_id'], 'count matrix', numeric_nonnegative_columns=None,
+    )
+    assert error

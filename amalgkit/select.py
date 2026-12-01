@@ -3,6 +3,7 @@ import os
 import re
 import shlex
 import shutil
+import warnings
 from functools import lru_cache
 
 import numpy
@@ -12,11 +13,11 @@ from amalgkit.gsa_select import defer_unknown_count_filter, defer_unknown_count_
 
 from amalgkit.arg_utils import clone_namespace
 from amalgkit.filter_utils import staged_output_dir
-from amalgkit.metadata_utils import Metadata, load_metadata, SELECT_SAMPLING_STRATEGIES
+from amalgkit.metadata_utils import Metadata, load_metadata, metadata_species_token_map, SELECT_SAMPLING_STRATEGIES
 from amalgkit.output_utils import atomic_write_dataframe
 from amalgkit.parallel_utils import raise_task_failures, resolve_worker_allocation, run_tasks_with_optional_threads
 from amalgkit.runtime_utils import (
-    resolve_species_token,
+    resolve_species_token as resolve_species_token,
     safe_join_component,
 )
 
@@ -849,6 +850,8 @@ def classify_select_text(text, normalize_rules, validate_rules=None):
 
 
 def normalize_select_row(row, normalize_rules, normalization_columns, validate_rules=None):
+    warnings.warn('normalize_select_row is deprecated and will be removed in the next compatibility-breaking release.',
+                  DeprecationWarning, stacklevel=2)
     original_sample_group = normalize_select_value(row.get('sample_group', ''))
     result = {
         'sample_group_original': original_sample_group,
@@ -1805,17 +1808,8 @@ def load_select_species_table(path_species_tsv):
         raise ValueError('--species_tsv must contain a scientific_name column.')
     species_df['scientific_name'] = species_df['scientific_name'].astype(str).str.strip()
     species_df = species_df.loc[species_df['scientific_name'] != '', :].copy()
-    if 'species_token' in species_df.columns:
-        species_df['species_token'] = species_df['species_token'].astype(str).str.strip()
-    else:
-        species_df['species_token'] = ''
-    species_df['species_token'] = [
-        resolve_species_token(scientific_name, explicit_token, label='species_token')
-        for scientific_name, explicit_token in zip(
-            species_df['scientific_name'].tolist(),
-            species_df['species_token'].tolist(),
-        )
-    ]
+    token_by_species = metadata_species_token_map(species_df, context='select species batch')
+    species_df['species_token'] = species_df['scientific_name'].map(token_by_species)
     if species_df['species_token'].duplicated().any():
         duplicated = sorted(species_df.loc[species_df['species_token'].duplicated(), 'species_token'].unique().tolist())
         raise ValueError('Duplicate species_token detected in --species_tsv: {}'.format(', '.join(duplicated)))

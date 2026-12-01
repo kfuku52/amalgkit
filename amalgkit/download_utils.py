@@ -81,10 +81,6 @@ def _build_ncbi_taxonomy_cache_key(scope, taxonomy_cls, dbfile=None):
     return (scope, taxonomy_cls, dbfile)
 
 
-def _build_ete_ncbitaxa_cache_key(scope, ncbitaxa_cls, dbfile=None):
-    return _build_ncbi_taxonomy_cache_key(scope, ncbitaxa_cls, dbfile=dbfile)
-
-
 def resolve_download_dir(args):
     out_dir = getattr(args, 'out_dir', './')
     inferred = os.path.join(os.path.realpath(out_dir), 'downloads')

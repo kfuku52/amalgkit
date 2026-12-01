@@ -16,6 +16,9 @@ from amalgkit.filter_utils import (
 from amalgkit.per_species_tables import generate_per_species_tables, resolve_per_species_input
 
 
+FINALIZE_BATCH_COLUMNS = ('batch_corrected', 'batch_alg_used', 'batch_status', 'batch_skip_reason')
+
+
 def _build_per_species_args(args, input_dir, tmp_out_dir):
     data = vars(args).copy()
     data['out_dir'] = tmp_out_dir
@@ -143,7 +146,7 @@ def finalize_main(args):
         merged_species_metadata = load_merged_per_species_metadata(per_species_dir=per_species_dir)
         merged_metadata = merge_metadata_by_run(
             metadata.df, merged_species_metadata,
-            overwrite_columns=['batch_corrected', 'batch_alg_used', 'batch_status', 'batch_skip_reason'],
+            overwrite_columns=FINALIZE_BATCH_COLUMNS,
         )
         with staged_output_dir(dir_finalize, redo=args.redo, prefix='amalgkit_finalize_stage_') as stage_dir:
             _copy_species_tables(

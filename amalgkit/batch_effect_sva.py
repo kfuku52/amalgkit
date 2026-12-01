@@ -231,34 +231,6 @@ def _modefunc(values):
     return unique_values[order[0]]
 
 
-def _orthogonal_complement_basis(design_matrix, tol=1e-10):
-    design = numpy.asarray(design_matrix, dtype=float)
-    if design.ndim != 2:
-        raise ValueError('design_matrix must be two-dimensional.')
-    q_matrix, _r_matrix = numpy.linalg.qr(design, mode='complete')
-    rank = int(numpy.linalg.matrix_rank(design, tol=tol))
-    return q_matrix[:, rank:]
-
-
-def _normalize_vector(vector, tol=1e-10):
-    values = numpy.asarray(vector, dtype=float).reshape(-1)
-    norm = float(numpy.linalg.norm(values))
-    if norm <= tol:
-        return None
-    return values / norm
-
-
-def _augmented_design_has_full_rank(design_matrix, extra_columns, tol=1e-10):
-    design = numpy.asarray(design_matrix, dtype=float)
-    extras = numpy.asarray(extra_columns, dtype=float)
-    if extras.ndim == 1:
-        extras = extras.reshape(-1, 1)
-    if extras.shape[1] == 0:
-        return True
-    augmented = numpy.hstack([design, extras])
-    return int(numpy.linalg.matrix_rank(augmented, tol=tol)) == augmented.shape[1]
-
-
 def _stabilize_surrogate_matrix(sv_matrix, design_matrix, tol=1e-10):
     sv = numpy.asarray(sv_matrix, dtype=float)
     design = numpy.asarray(design_matrix, dtype=float)

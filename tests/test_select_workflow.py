@@ -687,3 +687,21 @@ class TestCliEntry:
         assert '--max_sample' not in completed.stdout
         assert '--mark_missing_rank' not in completed.stdout
         assert '--mark_redundant_biosamples' not in completed.stdout
+
+
+@pytest.mark.parametrize('names,tokens', [(['A', 'B'], ['Sp', 'sp']), (['A', 'A'], ['first', 'second'])])
+def test_specieswise_selection_rejects_conflicting_output_tokens(tmp_path, names, tokens):
+    from amalgkit.select import load_select_species_table
+    path = tmp_path / 'species.tsv'
+    pandas.DataFrame({'scientific_name': names, 'species_token': tokens}).to_csv(path, sep='\t', index=False)
+    with pytest.raises(ValueError, match='colliding|conflicting'):
+        load_select_species_table(path)
+
+
+def test_deprecated_single_row_normalizer_preserves_sample_group():
+    from amalgkit.select import normalize_select_row
+
+    with pytest.warns(DeprecationWarning, match='normalize_select_row'):
+        group, details = normalize_select_row(pandas.Series({'sample_group': 'leaf'}), [], [])
+    assert group == 'leaf'
+    assert details['sample_group_original'] == group

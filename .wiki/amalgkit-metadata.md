@@ -40,6 +40,8 @@ amalgkit metadata \
 unique `species_token` column to control per-species directory names. Tokens
 may contain only ASCII letters, digits, `.`, `_`, and `-`; names that differ
 only by case are rejected to remain safe on case-insensitive filesystems.
+The prefixes `.` and `tmp.` are reserved for hidden and temporary directories.
+For older workspaces with these tokens, choose a new token and regenerate the affected species outputs.
 `--organ_terms_tsv` can provide:
 
 - `sample_group`

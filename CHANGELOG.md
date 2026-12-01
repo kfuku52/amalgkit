@@ -5,6 +5,25 @@ Releases provide generated notes only for tagged releases. Patch-only updates
 remain on the default branch and are recorded below; consult this file rather
 than the Releases page for those changes.
 
+### 0.16.116 - 2026-12-02
+
+- Count nonempty gene IDs in orthogroups, trimming whitespace and ignoring
+  standalone `-` elements. For example, `gene,` counts as one copy and `,`
+  counts as zero. This can change which orthogroups enter CSTMM and csfilter.
+  A failed species BUSCO table now stops aggregation and preserves the prior output.
+- Check each run's quantification reference in `sanity`, including Oarfish
+  technology-specific indices and Spearfish FASTA inputs. Reserve species tokens
+  starting with `.` or `tmp.` so downstream directory scans cannot omit a species.
+- Reject mismatched run provenance and ambiguous count matrices, preserve lexical
+  identifiers and batch annotations on partial reruns, and recover the prior
+  quant index if publication is interrupted.
+- Restore command defaults for getfastq and quant repairs. Species BUSCO repairs
+  accept the original lineage and tool options.
+- Deprecate the Python helpers `filter_utils.prepare_output_dir`,
+  `filter_utils.copy_per_species_plots`, and `select.normalize_select_row`.
+  They remain callable with a `DeprecationWarning` until the next
+  compatibility-breaking release.
+
 ### 0.16.115 - 2026-11-27
 
 - Allow checksum-verified ENA FASTQ when full-quality SRA is definitively

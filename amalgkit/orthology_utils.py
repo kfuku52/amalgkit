@@ -1,11 +1,15 @@
+import csv
+import gzip
 import os
 import re
-import warnings
 
 import numpy
 import pandas
 from amalgkit.table_io import read_annotation_tsv
 
+from amalgkit.output_contracts import BUSCO_REQUIRED_COLUMNS
+from amalgkit.output_utils import atomic_output_path
+from amalgkit.parallel_utils import raise_task_failures
 from amalgkit.parallel_utils import run_tasks_with_optional_threads as default_run_tasks_with_optional_threads
 
 
@@ -41,10 +45,18 @@ def get_single_copy_orthogroup_mask(
     return percent_single_copy.ge(threshold)
 
 
+def orthogroup_gene_ids(cell):
+    """Read comma-separated lexical IDs from an orthogroup species cell."""
+    return [gene for field in cell.split(',') if (gene := field.strip()) and gene != '-']
+
+
 def orthogroup2genecount(file_orthogroup, file_genecount, spp):
     df = read_annotation_tsv(file_orthogroup, header=0, low_memory=False)
     if 'busco_id' not in df.columns:
         raise ValueError('Column "busco_id" is required in orthogroup table: {}'.format(file_orthogroup))
+    ids = df['busco_id'].fillna('').str.strip()
+    if ids.eq('').any() or ids.duplicated().any():
+        raise ValueError(f'Orthogroup table requires unique, nonempty busco_id values: {file_orthogroup}')
     missing_species = [sp for sp in spp if sp not in df.columns]
     if len(missing_species) > 0:
         raise ValueError(
@@ -53,21 +65,10 @@ def orthogroup2genecount(file_orthogroup, file_genecount, spp):
                 ', '.join(missing_species),
             )
         )
-    orthogroup_df = pandas.DataFrame({'orthogroup_id': df['busco_id'].to_numpy()})
-    is_spp = df.columns.isin(spp)
-    df = df.loc[:, is_spp].fillna('').replace('-', '').astype(str)
-    # Avoid padding every cell to the longest gene list in the table.
-    values = df.to_numpy(dtype=object)
-    gc_values = numpy.fromiter(
-        (value.count(',') + bool(value) for value in values.flat),
-        dtype=int,
-        count=values.size,
-    ).reshape(values.shape)
-    gc = pandas.DataFrame(gc_values, index=df.index, columns=df.columns)
-    gc = pandas.concat([orthogroup_df, gc], axis=1)
-    col_order = ['orthogroup_id'] + [col for col in gc.columns if col != 'orthogroup_id']
-    gc = gc[col_order]
-    gc.to_csv(file_genecount, index=False, sep='\t')
+    values = df.loc[:, df.columns.isin(spp)].fillna('')
+    counts = values.apply(lambda column: column.map(lambda cell: len(orthogroup_gene_ids(cell))))
+    counts.insert(0, 'orthogroup_id', df['busco_id'])
+    counts.to_csv(file_genecount, index=False, sep='\t')
 
 
 def check_ortholog_parameter_compatibility(args):
@@ -88,7 +89,8 @@ def check_ortholog_parameter_compatibility(args):
     return orthogroup_table, dir_busco
 
 
-BUSCO_TABLE_COLUMNS = ['busco_id', 'status', 'sequence', 'score', 'length', 'orthodb_url', 'description']
+BUSCO_TABLE_COLUMNS = list(BUSCO_REQUIRED_COLUMNS)
+_BUSCO_HEADER_KEYS = {name.replace('_', ''): name for name in BUSCO_TABLE_COLUMNS}
 BUSCO_TABLE_USE_COLUMNS = ['busco_id', 'sequence', 'orthodb_url', 'description']
 BUSCO_SPECIES_SUFFIX_PATTERN = re.compile(r'\.tsv(?:\.gz)?$', re.IGNORECASE)
 BUSCO_SPECIES_CLEANUP_PATTERN = re.compile(r'(_busco|_full_table.*)$', re.IGNORECASE)
@@ -100,17 +102,57 @@ def parse_busco_species_name(species_infile):
     return species_colname
 
 
-def read_busco_species_table(path_to_table):
-    tmp_table = pandas.read_table(
-        path_to_table,
-        sep='\t',
-        header=None,
-        comment='#',
-        names=BUSCO_TABLE_COLUMNS,
-        usecols=BUSCO_TABLE_USE_COLUMNS,
-        dtype=str,
-        keep_default_na=False,
+def _busco_column_name(value):
+    key = re.sub(r'[^a-z0-9]', '', str(value).lower())
+    return _BUSCO_HEADER_KEYS.get(key, value)
+
+
+def normalize_busco_columns(df):
+    df = df.rename(columns=_busco_column_name)
+    missing = [name for name in BUSCO_TABLE_COLUMNS if name not in df]
+    if missing:
+        raise ValueError('Missing required BUSCO columns: {}'.format(', '.join(missing)))
+    return df
+
+
+def read_busco_table(path, columns=None):
+    compressed = os.fspath(path).lower().endswith('.gz')
+    opener = gzip.open if compressed else open
+    names = None
+    header = None
+    with opener(path, 'rt', encoding='utf-8') as handle:
+        for line in handle:
+            if not line.strip():
+                continue
+            comment = line.startswith('#')
+            fields = next(csv.reader([line.lstrip('#').strip()], delimiter='\t'))
+            labels = [_busco_column_name(field) for field in fields]
+            if all(col in labels for col in BUSCO_TABLE_COLUMNS):
+                names = labels
+                header = None if comment else 0
+                break
+            if not comment:
+                break
+    if names is None and columns is not None:
+        # Headerless BUSCO transcript tables can omit trailing fields for missing hits.
+        names = BUSCO_TABLE_COLUMNS
+    frame = pandas.read_table(
+        path, header=header, names=names, comment='#', dtype=str,
+        keep_default_na=False, low_memory=False, compression='gzip' if compressed else None,
     )
+    if not isinstance(frame.index, pandas.RangeIndex):
+        raise ValueError(f'BUSCO rows contain extra fields: {path}')
+    if names is None and frame.shape[1] == len(BUSCO_TABLE_COLUMNS):
+        frame.columns = BUSCO_TABLE_COLUMNS
+    if frame.empty:
+        raise ValueError('BUSCO table is empty: {}'.format(path))
+    if columns is not None:
+        return frame.loc[:, columns]
+    return normalize_busco_columns(frame).loc[:, BUSCO_TABLE_COLUMNS]
+
+
+def read_busco_species_table(path_to_table):
+    tmp_table = read_busco_table(path_to_table, columns=[*BUSCO_TABLE_USE_COLUMNS, 'status'])
     busco_id_key = (
         tmp_table.loc[:, 'busco_id']
         .fillna('')
@@ -119,6 +161,9 @@ def read_busco_species_table(path_to_table):
         .str.replace(r'[^a-z0-9]', '', regex=True)
     )
     tmp_table = tmp_table.loc[busco_id_key != 'buscoid', :].copy()
+    if tmp_table.empty or any(tmp_table[col].fillna('').str.strip().eq('').any() for col in ('busco_id', 'status')):
+        raise ValueError(f'BUSCO table requires data rows with an ID and status: {path_to_table}')
+    tmp_table = tmp_table.loc[:, BUSCO_TABLE_USE_COLUMNS]
     tmp_table.loc[:, 'sequence'] = tmp_table.loc[:, 'sequence'].str.replace(r':[-\.0-9]*$', '', regex=True)
     for col in ['sequence', 'orthodb_url', 'description']:
         tmp_table[col] = tmp_table[col].fillna('').astype(str)
@@ -129,11 +174,7 @@ def read_busco_species_table(path_to_table):
 def parse_busco_species_table(dir_busco, species_infile):
     path_to_table = os.path.join(dir_busco, species_infile)
     if not os.path.isfile(path_to_table):
-        if os.path.exists(path_to_table):
-            warnings.warn('full_table.tsv path exists but is not a file. Skipping: {}'.format(species_infile))
-        else:
-            warnings.warn('full_table.tsv does not exist. Skipping: {}'.format(species_infile))
-        return None
+        raise OSError(f'Expected a regular BUSCO table: {path_to_table}')
     tmp_table = read_busco_species_table(path_to_table)
     meta_rows = tmp_table.loc[:, ['busco_id', 'orthodb_url', 'description']].drop_duplicates(
         subset=['busco_id'],
@@ -179,7 +220,8 @@ def generate_multisp_busco_table(dir_busco, outfile, run_tasks_with_optional_thr
     species_infiles = [
         f for f in os.listdir(path=dir_busco)
         if BUSCO_SPECIES_SUFFIX_PATTERN.search(f)
-        and os.path.isfile(os.path.join(dir_busco, f))
+        and not os.path.isdir(os.path.join(dir_busco, f))
+        and os.path.abspath(os.path.join(dir_busco, f)) != os.path.abspath(outfile)
     ]
     species_infiles = sorted(species_infiles)
     print('BUSCO full tables for {} species were detected at: {}'.format(len(species_infiles), dir_busco), flush=True)
@@ -198,16 +240,13 @@ def generate_multisp_busco_table(dir_busco, outfile, run_tasks_with_optional_thr
         task_fn=lambda species_infile: parse_busco_species_table(dir_busco, species_infile),
         max_workers=max_workers,
     )
-    for species_infile, exc in parse_failures:
-        warnings.warn('Failed to parse BUSCO table {}: {}'.format(species_infile, exc))
-        parsed_by_file[species_infile] = None
-    parsed_results = [parsed_by_file.get(species_infile) for species_infile in species_infiles]
+    if parse_failures:
+        reasons = '; '.join(f'{filename}: {exc}' for filename, exc in parse_failures)
+        raise_task_failures(parse_failures, f'Failed to parse BUSCO tables: {reasons}', error_type=ValueError)
 
     species_source_file = dict()
-    for species_infile, parsed in zip(species_infiles, parsed_results):
-        if parsed is None:
-            continue
-        species_colname, meta_rows, grouped = parsed
+    for species_infile in species_infiles:
+        species_colname, meta_rows, grouped = parsed_by_file[species_infile]
         existing_infile = species_source_file.get(species_colname)
         if (existing_infile is not None) and (existing_infile != species_infile):
             raise ValueError(
@@ -227,9 +266,6 @@ def generate_multisp_busco_table(dir_busco, outfile, run_tasks_with_optional_thr
         species_order.append(species_colname)
         species_series[species_colname] = grouped
 
-    if len(species_series) == 0:
-        raise ValueError('Failed to parse any BUSCO table under: {}'.format(dir_busco))
-
     merged_table = pandas.DataFrame({'busco_id': busco_id_order})
     merged_table['orthodb_url'] = merged_table['busco_id'].map(
         lambda bid: busco_meta.get(bid, {}).get('orthodb_url', '-')
@@ -239,4 +275,5 @@ def generate_multisp_busco_table(dir_busco, outfile, run_tasks_with_optional_thr
     )
     for species_colname in species_order:
         merged_table[species_colname] = merged_table['busco_id'].map(species_series[species_colname])
-    merged_table.to_csv(outfile, sep='\t', index=False)
+    with atomic_output_path(outfile) as temporary:
+        merged_table.to_csv(temporary, sep='\t', index=False)

@@ -772,3 +772,14 @@ def test_cstmm_distinguishes_length_sample_from_legacy_annotation(tmp_path, stub
     expected_counts = counts[runs].astype(float)
     expected = run_tmm_rounds_for_cstmm(expected_counts)
     pandas.testing.assert_frame_equal(result, expected_counts.div(expected.round2_factors).rename_axis('target_id'))
+
+
+@pytest.mark.parametrize('token', ['.hidden', 'tmp.real'])
+def test_reserved_metadata_tokens_fail_before_count_discovery(tmp_path, token):
+    merge_dir = tmp_path / 'merge'
+    (merge_dir / token).mkdir(parents=True)
+    (merge_dir / 'metadata.tsv').write_text(
+        f'run\tscientific_name\tspecies_token\texclusion\nR1\tExample species\t{token}\tno\n')
+    with pytest.raises(ValueError, match=f'Reserved species token.*{token}.*Example species'):
+        cstmm_main(SimpleNamespace(out_dir=str(tmp_path), dir_count='inferred'))
+    assert not (tmp_path / 'cstmm').exists()

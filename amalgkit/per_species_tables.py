@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 from amalgkit.arg_utils import clone_namespace
 from amalgkit.command_context import PerSpeciesTableContext
-from amalgkit.merge import build_merge_species_token_map
+from amalgkit.merge import build_merge_species_token_map, validate_metadata_columns as validate_per_species_metadata_columns
 from amalgkit.metadata_utils import load_metadata
 from amalgkit.parallel_utils import resolve_worker_allocation, run_tasks_with_optional_threads
 from amalgkit.per_species_python import (
@@ -13,17 +13,6 @@ from amalgkit.per_species_python import (
     should_use_python_per_species_worker,
 )
 from amalgkit.text_utils import normalize_unique_text, parse_sample_group_argument, serialize_sample_groups
-
-
-def validate_per_species_metadata_columns(metadata, required_columns, context):
-    missing = [col for col in required_columns if col not in metadata.df.columns]
-    if len(missing) > 0:
-        raise ValueError(
-            'Missing required metadata column(s) for {}: {}'.format(
-                context,
-                ', '.join(missing),
-            )
-        )
 
 
 def get_sample_group(args, metadata):

@@ -131,6 +131,12 @@ def test_run_identity_is_lexical(completed_quant):
     info[PROVENANCE_KEY]['run'] = 'r1'
     info[PROVENANCE_KEY]['inputs'][0]['name'] = 'r1.fastq'
     path.write_text(json.dumps(info))
+    from amalgkit.merge import collect_quant_models
+    from amalgkit.sanity import _validate_quant_content
+    errors = _validate_quant_content('R1', str(completed_quant.output.parent), str(completed_quant.output / 'absent'))
+    assert any(issue['issue_type'] == 'invalid_content' and "expected 'R1'" in issue['message'] for issue in errors)
+    with pytest.raises(ValueError, match="expected 'R1'"):
+        collect_quant_models(['R1'], [str(completed_quant.output / 'R1_abundance.tsv')])
     with pytest.raises(ValueError, match='belongs to run r1'):
         rerun(completed_quant)
 

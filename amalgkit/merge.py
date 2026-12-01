@@ -6,10 +6,12 @@ import os
 import warnings
 from amalgkit import getfastq_sampling as sampling
 from amalgkit.filter_utils import staged_output_dir
+from amalgkit.getfastq_stats import STATS_IDENTIFIER_COLUMNS, select_stats_run
+from amalgkit.table_io import read_identifier_tsv
 from amalgkit.arg_utils import clone_namespace
 from amalgkit.merge_plots import generate_merge_plots
-from amalgkit.metadata_utils import load_metadata, write_updated_metadata
-from amalgkit.output_contracts import read_quant_abundance, validate_quant_run_info_json
+from amalgkit.metadata_utils import load_metadata, metadata_species_token_map, write_updated_metadata
+from amalgkit.output_contracts import read_quant_abundance, validate_quant_run_info, validate_quant_run_info_json as validate_quant_run_info_json
 from amalgkit.parallel_utils import (
     is_auto_parallel_option,
     raise_task_failures,
@@ -18,8 +20,8 @@ from amalgkit.parallel_utils import (
     validate_positive_int_option,
 )
 from amalgkit.runtime_utils import (
-    normalize_species_token,
-    resolve_species_token,
+    normalize_species_token as normalize_species_token,
+    resolve_species_token as resolve_species_token,
     safe_join_component,
     validate_safe_path_component,
     validate_run_id,
@@ -62,7 +64,7 @@ MERGE_QUANT_READ_MAX_WORKERS = 4
 
 
 def merge_species_output_token(scientific_name):
-    return normalize_species_token(
+    return resolve_species_token(
         scientific_name,
         label='scientific_name-derived merge token',
     )
@@ -81,28 +83,10 @@ def validate_unique_merge_species_tokens(species_names, explicit_tokens=None):
 
 
 def build_merge_species_token_map(metadata):
-    species_names = metadata.df.loc[:, 'scientific_name'].fillna('').astype(str).str.strip()
-    if 'species_token' in metadata.df.columns:
-        explicit_tokens = metadata.df.loc[:, 'species_token'].fillna('').astype(str).str.strip()
-    else:
-        explicit_tokens = pandas.Series('', index=metadata.df.index)
-    validate_unique_merge_species_tokens(species_names.tolist(), explicit_tokens.tolist())
-    token_by_species = {}
-    for species_name, explicit_token in zip(species_names.tolist(), explicit_tokens.tolist()):
-        if species_name == '':
-            continue
-        token = resolve_species_token(species_name, explicit_token, label='species_token')
-        previous_token = token_by_species.get(species_name)
-        if previous_token is not None and previous_token != token:
-            raise ValueError(
-                'Scientific name has conflicting species_token values: {} ({}, {})'.format(
-                    species_name,
-                    previous_token,
-                    token,
-                )
-            )
-        token_by_species[species_name] = token
-    return token_by_species
+    try:
+        return metadata_species_token_map(metadata.df, context='merge output')
+    except ValueError as exc:
+        raise ValueError('Invalid merge token: {}'.format(exc)) from exc
 
 
 def validate_metadata_columns(metadata, required_columns, context):
@@ -169,21 +153,21 @@ def _find_fastp_stats_candidates(getfastq_dir, run_ids):
 
 def _read_fastp_stats_file(sra_id, fastp_stats_path):
     try:
-        df_fastp = pandas.read_csv(fastp_stats_path, sep='\t', header=0)
+        df_fastp = read_identifier_tsv(fastp_stats_path, identifier_columns=STATS_IDENTIFIER_COLUMNS)
     except Exception as e:
         return sra_id, None, False, 'Failed to read fastp stats. Skipping {}: {}'.format(fastp_stats_path, e)
     if df_fastp.shape[0] == 0:
         return sra_id, dict(), False, None
-    values = dict()
-    for col in GETFASTQ_MERGE_COLUMNS:
-        if col in df_fastp.columns:
-            values[col] = df_fastp.loc[0, col]
-    if 'data_source' in df_fastp and str(df_fastp.loc[0, 'data_source']).lower() == 'gsa':
-        if 'run' not in df_fastp or str(df_fastp.loc[0, 'run']) != sra_id:
-            return sra_id, None, False, 'GSA getfastq stats Run identity mismatch: {}'.format(fastp_stats_path)
-        values['_gsa_input'] = {key: df_fastp.loc[0, key] for key in
+    row = select_stats_run(df_fastp, sra_id) if 'run' in df_fastp else df_fastp.iloc[0]
+    if row is None:
+        return sra_id, None, False, 'getfastq stats Run identity mismatch: {}'.format(fastp_stats_path)
+    values = {col: row[col] for col in GETFASTQ_MERGE_COLUMNS if col in row}
+    if str(row.get('data_source', '')).lower() == 'gsa':
+        if 'run' not in row:
+            return sra_id, None, False, 'GSA getfastq stats lack a Run ID: {}'.format(fastp_stats_path)
+        values['_gsa_input'] = {key: row[key] for key in
                                ('gsa_fastq_files', 'gsa_input_fingerprint', 'total_spots', 'total_bases', 'spot_length', 'read_count_status')
-                               if key in df_fastp}
+                               if key in row}
     return sra_id, values, True, None
 
 def merge_fastp_stats_into_metadata(metadata, out_dir, max_workers='auto'):
@@ -281,6 +265,8 @@ def merge_fastp_stats_into_metadata(metadata, out_dir, max_workers='auto'):
                 metadata.df['read_count_status'] = ''
             metadata.df.loc[is_run, 'read_count_status'] = 'measured'
         for col, value in values.items():
+            if isinstance(metadata.df[col].dtype, pandas.StringDtype) and pandas.notna(value):
+                value = str(value)
             metadata.df.loc[is_run, col] = value
         num_detected += 1
     print('{:,} getfastq stats files were detected and merged into metadata.'.format(num_detected), flush=True)
@@ -319,7 +305,7 @@ def collect_species_quant_outputs(sra_ids, sampled_sra_ids, detected_paths, quan
     return detected_sra_ids, quant_out_paths
 
 
-def load_quant_tables_once(detected_sra_ids, quant_out_paths, value_columns):
+def load_quant_tables_once(detected_sra_ids, quant_out_paths, value_columns, *, read_workers=MERGE_QUANT_READ_MAX_WORKERS):
     table_values = {col: [None] * len(quant_out_paths) for col in value_columns}
     if not quant_out_paths:
         return None, table_values
@@ -351,10 +337,10 @@ def load_quant_tables_once(detected_sra_ids, quant_out_paths, value_columns):
     if len(quant_out_paths) <= 1:
         results_by_idx = {}
     else:
-        max_workers = min(MERGE_QUANT_READ_MAX_WORKERS, len(quant_out_paths))
+        max_workers = min(read_workers, MERGE_QUANT_READ_MAX_WORKERS, len(quant_out_paths) - 1)
         print(
             'Reading {:,} quant abundance files with {:,} parallel worker(s).'.format(
-                len(quant_out_paths),
+                len(quant_out_paths) - 1,
                 max_workers,
             ),
             flush=True,
@@ -398,11 +384,14 @@ def collect_quant_models(detected_sra_ids, quant_out_paths, allow_legacy_kallist
                                      sra_id, run_info_path))
             warnings.warn('Run {} has no run-info JSON; assuming legacy kallisto effective lengths.'.format(sra_id))
         else:
-            error = validate_quant_run_info_json(run_info_path)
+            try:
+                with open(run_info_path, encoding='utf-8') as handle:
+                    info = json.load(handle)
+            except (OSError, ValueError) as exc:
+                raise ValueError(f'Run {sra_id} ({run_info_path}): Failed to read quant run info JSON: {exc}') from exc
+            error = validate_quant_run_info(info, expected_run=sra_id)
             if error:
                 raise ValueError('Run {} ({}): {}'.format(sra_id, run_info_path, error))
-            with open(run_info_path, encoding='utf-8') as handle:
-                info = json.load(handle)
             backend = str(info.get('quant_backend') or backend).strip().lower() or backend
             length_model = str(info.get('length_model') or length_model).strip().lower() or length_model
         if (backend, length_model) not in {('kallisto', 'effective'), ('oarfish', 'none')}:
@@ -439,9 +428,12 @@ def write_species_merged_quant_tables(merge_species_dir, sp_filled, detected_sra
         merged.to_csv(outfile, sep='\t', index=False)
 
 
-def merge_species_quant_tables(sp, metadata, quant_dir, merge_dir, run_abundance_paths=None, allow_legacy_kallisto=False):
+def merge_species_quant_tables(sp, metadata, quant_dir, merge_dir, run_abundance_paths=None, allow_legacy_kallisto=False,
+                              *, read_workers=MERGE_QUANT_READ_MAX_WORKERS, species_token=None):
     print('processing: {}'.format(sp), flush=True)
-    sp_filled = build_merge_species_token_map(metadata).get(str(sp).strip())
+    sp_filled = species_token
+    if sp_filled is None:
+        sp_filled = build_merge_species_token_map(metadata).get(str(sp).strip())
     if sp_filled is None:
         sp_filled = merge_species_output_token(sp)
     merge_species_dir = safe_join_component(
@@ -475,6 +467,7 @@ def merge_species_quant_tables(sp, metadata, quant_dir, merge_dir, run_abundance
         detected_sra_ids=detected_sra_ids,
         quant_out_paths=quant_out_paths,
         value_columns=value_columns,
+        read_workers=read_workers,
     )
     model = collect_quant_models(detected_sra_ids, quant_out_paths, allow_legacy_kallisto=allow_legacy_kallisto)
     write_species_merged_quant_tables(
@@ -496,60 +489,36 @@ def merge_species_quant_tables(sp, metadata, quant_dir, merge_dir, run_abundance
     return len(quant_out_paths)
 
 
-def run_merge_species_jobs(metadata, quant_dir, merge_dir, run_abundance_paths, species_jobs, allow_legacy_kallisto=False):
-    spp = (
-        metadata.df.loc[:, 'scientific_name']
-        .fillna('')
-        .astype(str)
-        .str.strip()
-    )
-    spp = spp.loc[spp != ''].drop_duplicates().to_numpy()
-    if len(spp) == 0:
+def run_merge_species_jobs(metadata, quant_dir, merge_dir, run_abundance_paths, species_jobs, allow_legacy_kallisto=False,
+                           *, total_budget=None):
+    tokens = build_merge_species_token_map(metadata)
+    if not tokens:
         raise ValueError('No valid scientific_name entries were found in metadata for merge.')
-    build_merge_species_token_map(metadata)
-    if (species_jobs == 1) or (len(spp) <= 1):
-        total_detected = 0
-        for sp in spp:
-            num_detected = merge_species_quant_tables(
-                sp=sp,
-                metadata=metadata,
-                quant_dir=quant_dir,
-                merge_dir=merge_dir,
-                run_abundance_paths=run_abundance_paths,
-                allow_legacy_kallisto=allow_legacy_kallisto,
-            )
-            total_detected += int(num_detected)
-        if total_detected == 0:
+    max_workers = min(species_jobs, len(tokens))
+    read_workers = MERGE_QUANT_READ_MAX_WORKERS if total_budget is None else max(1, total_budget // max_workers)
+
+    def merge_one(sp):
+        return merge_species_quant_tables(
+            sp=sp, metadata=metadata, quant_dir=quant_dir, merge_dir=merge_dir,
+            run_abundance_paths=run_abundance_paths, allow_legacy_kallisto=allow_legacy_kallisto,
+            read_workers=read_workers, species_token=tokens[sp],
+        )
+
+    if max_workers == 1:
+        if sum(merge_one(sp) for sp in tokens) == 0:
             raise FileNotFoundError('No quant abundance file was detected for any species.')
         return
-
-    max_workers = min(species_jobs, len(spp))
-    print('Running merge for {:,} species with {:,} parallel jobs.'.format(len(spp), max_workers), flush=True)
+    print('Running merge for {:,} species with {:,} parallel jobs.'.format(len(tokens), max_workers), flush=True)
     counts_by_species, failures = run_tasks_with_optional_threads(
-        task_items=spp,
-        task_fn=lambda sp: merge_species_quant_tables(
-            sp,
-            metadata,
-            quant_dir,
-            merge_dir,
-            run_abundance_paths,
-            allow_legacy_kallisto=allow_legacy_kallisto,
-        ),
-        max_workers=max_workers,
+        task_items=list(tokens), task_fn=merge_one, max_workers=max_workers,
     )
     if failures:
         details = '; '.join(['{}: {}'.format(sp, err) for sp, err in failures])
         raise_task_failures(
             failures,
-            'merge failed for {}/{} species. {}'.format(len(failures), len(spp), details),
+            'merge failed for {}/{} species. {}'.format(len(failures), len(tokens), details),
         )
-    total_detected = 0
-    for sp in spp:
-        detected = counts_by_species.get(sp, 0)
-        if detected is None:
-            detected = 0
-        total_detected += int(detected)
-    if total_detected == 0:
+    if sum(counts_by_species.values()) == 0:
         raise FileNotFoundError('No quant abundance file was detected for any species.')
 
 
@@ -562,19 +531,12 @@ def generate_merge_plot_pdfs(merge_dir, path_metadata_merge):
 
 
 def merge_main(args):
-    species_jobs, _ = resolve_worker_allocation(
+    species_jobs, total_budget = resolve_worker_allocation(
         requested_workers=getattr(args, 'internal_jobs', 'auto'),
         requested_threads=getattr(args, 'threads', 'auto'),
         internal_cpu_budget=getattr(args, 'internal_cpu_budget', 'auto'),
         worker_option_name='internal_jobs',
         context='merge:',
-    )
-    postprocess_workers, _ = resolve_worker_allocation(
-        requested_workers='auto',
-        requested_threads=getattr(args, 'threads', 'auto'),
-        internal_cpu_budget=getattr(args, 'internal_cpu_budget', 'auto'),
-        worker_option_name='threads',
-        context='merge postprocess:',
     )
     out_dir = os.path.realpath(args.out_dir)
     if os.path.exists(out_dir) and (not os.path.isdir(out_dir)):
@@ -589,7 +551,6 @@ def merge_main(args):
         required_columns=['run', 'scientific_name', 'exclusion'],
         context='merge',
     )
-    build_merge_species_token_map(metadata)
     run_abundance_paths = scan_quant_abundance_paths(
         quant_dir=quant_dir,
         target_runs=set(collect_valid_run_ids(metadata.df.loc[:, 'run'].values)),
@@ -602,10 +563,11 @@ def merge_main(args):
             merge_dir=stage_dir,
             run_abundance_paths=run_abundance_paths,
             species_jobs=species_jobs,
+            total_budget=total_budget,
             allow_legacy_kallisto=getattr(args, 'legacy_kallisto_run_info', False),
         )
         print('Getting mapping rate from quant output and write new metadata file into merge directory.', flush=True)
-        metadata = merge_fastp_stats_into_metadata(metadata, out_dir, max_workers=postprocess_workers)
+        metadata = merge_fastp_stats_into_metadata(metadata, out_dir, max_workers=total_budget)
         path_metadata_merge = os.path.join(stage_dir, 'metadata.tsv')
-        write_updated_metadata(metadata, path_metadata_merge, args, max_workers=postprocess_workers)
+        write_updated_metadata(metadata, path_metadata_merge, args, max_workers=total_budget)
         generate_merge_plot_pdfs(merge_dir=stage_dir, path_metadata_merge=path_metadata_merge)

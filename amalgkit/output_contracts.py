@@ -112,11 +112,31 @@ def read_quant_abundance(
     return frame
 
 
-def read_count_matrix(path: str) -> pandas.DataFrame:
+def _read_table_header(path: str, *, comment: str | None = None, check_data_row: bool = False) -> pandas.DataFrame:
+    # Reading the header as data preserves duplicate and blank column names.
+    return pandas.read_csv(
+        path, sep="\t", header=None, dtype=str, keep_default_na=False, comment=comment, nrows=2 if check_data_row else 1
+    )
+
+
+def _check_matrix_columns(columns: list[str], context: str) -> None:
+    if any(not column.strip() for column in columns):
+        raise ValueError(f"{context} contains an empty column name.")
+    if len(columns) != len(set(columns)):
+        raise ValueError(f"{context} contains duplicate column names.")
+
+
+def read_count_matrix(path: str, *, allow_positional_id: bool = False) -> pandas.DataFrame:
     """Validate raw/CSTMM counts before any selection or transformation."""
-    frame = read_identifier_tsv(path, identifier_columns=("target_id",), low_memory=False)
     context = f"Count matrix {path}"
-    columns = [str(column) for column in frame.columns if column != "target_id"]
+    header = _read_table_header(path).iloc[0].tolist()
+    if allow_positional_id and "target_id" not in header:
+        header[0] = "target_id"
+    _check_matrix_columns(header, context)
+    frame = read_identifier_tsv(path, identifier_columns=("target_id",), names=header, header=0, low_memory=False)
+    if not isinstance(frame.index, pandas.RangeIndex):
+        raise ValueError(f"{context} contains more fields than its header.")
+    columns = [column for column in header if column != "target_id"]
     error = validate_table_frame(frame, ["target_id"], context, numeric_nonnegative_columns=columns)
     if error:
         raise ValueError(error)
@@ -139,47 +159,45 @@ def validate_nonempty_table(
     comment: str | None = None,
     require_data_rows: bool = True,
     require_non_target_columns: bool = False,
-    numeric_nonnegative_columns: Iterable[str] = (),
+    numeric_nonnegative_columns: Iterable[str] | None = (),
     chunk_size: int = 10_000,
 ) -> str:
     """Return an error string for an invalid TSV, or an empty string if valid.
 
-    Only the header and a small preview are loaded initially. Columns requiring
+    Only the header and an optional first data row are loaded initially. Columns requiring
     row-level checks are then streamed in bounded chunks, so validation memory
     usage does not grow with an abundance matrix's row count.
     """
     try:
-        preview = pandas.read_csv(
-            path,
-            sep="\t",
-            header=0,
-            comment=comment,
-            nrows=5,
-            low_memory=False,
-        )
+        preview = _read_table_header(path, comment=comment, check_data_row=require_data_rows)
+        header = preview.iloc[0].tolist()
+        if numeric_nonnegative_columns is None:
+            _check_matrix_columns(header, context)
     except Exception as exc:
         return f"Failed to read {context}: {exc}"
 
-    missing_columns = [column for column in required_columns if column not in preview.columns]
+    missing_columns = [column for column in required_columns if column not in header]
     if missing_columns:
         return "Missing required column(s) in {}: {}".format(context, ", ".join(missing_columns))
-    if require_non_target_columns and len(preview.columns) <= len(required_columns):
+    if require_non_target_columns and len(header) <= len(required_columns):
         return "{} did not include any data columns beyond {}.".format(
             context,
             ", ".join(required_columns),
         )
-    if require_data_rows and preview.shape[0] == 0:
+    if require_data_rows and len(preview) < 2:
         return f"{context} did not contain any data rows."
 
-    numeric_columns = [column for column in numeric_nonnegative_columns if column in preview.columns]
+    if numeric_nonnegative_columns is None:
+        numeric_columns = [column for column in header if column != "target_id"]
+    else:
+        numeric_columns = [column for column in numeric_nonnegative_columns if column in header]
     scan_columns = list(numeric_columns)
-    if "target_id" in preview.columns:
+    if "target_id" in header:
         scan_columns.append("target_id")
     if not scan_columns:
         return ""
 
     saw_data_row = False
-    saw_valid_target = False
     try:
         with (
             TargetIdTracker() as seen_target_ids,
@@ -188,7 +206,7 @@ def validate_nonempty_table(
                 sep="\t",
                 header=0,
                 comment=comment,
-                usecols=scan_columns,
+                usecols=None if numeric_nonnegative_columns is None else scan_columns,
                 chunksize=chunk_size,
                 low_memory=False,
                 converters={"target_id": str},
@@ -209,31 +227,34 @@ def validate_nonempty_table(
                             context,
                             ", ".join(sorted(duplicate_target_ids)[:5]),
                         )
-                    saw_valid_target = saw_valid_target or bool(target_ids.ne("").any())
     except Exception as exc:
         return f"Failed to scan {context}: {exc}"
 
     if require_data_rows and not saw_data_row:
         return f"{context} did not contain any data rows."
-    if require_data_rows and "target_id" in preview.columns and not saw_valid_target:
-        return f"{context} did not contain valid target_id values."
     return ""
 
 
-def validate_quant_run_info_json(path: str) -> str:
+def validate_quant_run_info_json(path: str, *, expected_run: str | None = None) -> str:
     """Return an error string unless a quant run-info JSON is well formed."""
     try:
         with open(path, encoding="utf-8") as handle:
             payload = json.load(handle)
     except Exception as exc:
         return f"Failed to read quant run info JSON: {exc}"
+    return validate_quant_run_info(payload, expected_run=expected_run)
+
+
+def validate_quant_run_info(payload: object, *, expected_run: str | None = None) -> str:
     if not isinstance(payload, dict):
         return "quant run info JSON must contain an object."
     if "p_pseudoaligned" not in payload:
         return 'quant run info JSON is missing "p_pseudoaligned".'
     try:
+        if isinstance(payload["p_pseudoaligned"], bool):
+            raise ValueError
         value = float(payload["p_pseudoaligned"])
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 'quant run info JSON has an invalid "p_pseudoaligned" value.'
     if not math.isfinite(value) or value < 0.0 or value > 100.0:
         return f'quant run info JSON has out-of-range "p_pseudoaligned": {value}'
@@ -242,7 +263,12 @@ def validate_quant_run_info_json(path: str) -> str:
         if error:
             return error
     if INPUT_PROVENANCE_KEY in payload:
-        return validate_quant_provenance(payload[INPUT_PROVENANCE_KEY])
+        provenance = payload[INPUT_PROVENANCE_KEY]
+        error = validate_quant_provenance(provenance)
+        if error:
+            return error
+        if expected_run is not None and provenance["run"] != expected_run:
+            return f"Quant provenance records run {provenance['run']!r}, expected {expected_run!r}."
     return ""
 
 

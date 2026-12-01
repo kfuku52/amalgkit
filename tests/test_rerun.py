@@ -171,11 +171,13 @@ def test_rerun_run_checks_use_report_targets(tmp_path, monkeypatch):
 
     def fake_getfastq_main(args):
         df = pandas.read_csv(args.metadata, sep='\t')
+        assert hasattr(args, 'fastp')
         observed['getfastq_runs'] = df['run'].tolist()
         observed['getfastq_redo'] = args.redo
 
     def fake_quant_main(args):
         df = pandas.read_csv(args.metadata, sep='\t')
+        assert args.build_index is False and args.fasta_dir == 'inferred'
         observed['quant_runs'] = df['run'].tolist()
         observed['quant_redo'] = args.redo
 
@@ -295,7 +297,7 @@ def test_rerun_merge_global_issue_respects_species_filter_and_rebuilds_summary(t
         observed['target_runs'] = sorted(target_runs)
         return {'SRR001': 'abundance1', 'SRR003': 'abundance3'}
 
-    def fake_merge_species_quant_tables(sp, metadata, quant_dir, merge_dir, run_abundance_paths):
+    def fake_merge_species_quant_tables(sp, metadata, quant_dir, merge_dir, run_abundance_paths, **options):
         observed.setdefault('species_calls', []).append(sp)
         observed['merge_dir'] = merge_dir
         observed['run_abundance_paths'] = dict(run_abundance_paths)
@@ -359,7 +361,7 @@ def test_rerun_merge_subset_keeps_global_plot_context(tmp_path, monkeypatch):
 
     monkeypatch.setattr('amalgkit.rerun.scan_quant_abundance_paths', lambda quant_dir, target_runs=None: {'SRR001': 'a', 'SRR002': 'b', 'SRR003': 'c'})
 
-    def fake_merge_species_quant_tables(sp, metadata, quant_dir, merge_dir, run_abundance_paths):
+    def fake_merge_species_quant_tables(sp, metadata, quant_dir, merge_dir, run_abundance_paths, **options):
         token = sp.replace(' ', '_')
         _write_required_species_outputs(
             merge_dir,
@@ -408,6 +410,12 @@ def test_rerun_finalize_global_issue_respects_species_filter(tmp_path, monkeypat
         ],
     )
 
+    existing = pandas.read_csv(metadata_path, sep='\t')
+    existing['batch_skip_reason'] = 'old skip'
+    existing['sample_group'] = ['0001', 'leaf', 'NA']
+    (tmp_path / 'finalize').mkdir()
+    existing.to_csv(tmp_path / 'finalize' / 'metadata.tsv', sep='\t', index=False)
+
     observed = {}
 
     def fake_resolve_per_species_input(args):
@@ -443,12 +451,7 @@ def test_rerun_finalize_global_issue_respects_species_filter(tmp_path, monkeypat
 
     def fake_load_merged_per_species_metadata(per_species_dir):
         observed['loaded_per_species_dir'] = per_species_dir
-        return pandas.DataFrame([{'run': 'SRR002', 'extra_metric': 1}])
-
-    def fake_merge_metadata_by_run(source_df, updated_metadata):
-        observed['source_runs'] = source_df['run'].tolist()
-        observed['updated_runs'] = updated_metadata['run'].tolist()
-        return source_df.loc[source_df['scientific_name'].eq('Mus musculus'), :].copy()
+        return pandas.DataFrame([{'run': 'SRR002', 'batch_skip_reason': pandas.NA}])
 
     def fake_save_exclusion_plot_pdf(df_metadata, out_pdf_path, y_label, font_size):
         observed['plot_runs'] = df_metadata['run'].tolist()
@@ -460,14 +463,15 @@ def test_rerun_finalize_global_issue_respects_species_filter(tmp_path, monkeypat
     monkeypatch.setattr('amalgkit.rerun._copy_species_tables', fake_copy_species_tables)
     monkeypatch.setattr('amalgkit.rerun.copy_per_species_pdfs', fake_copy_per_species_pdfs)
     monkeypatch.setattr('amalgkit.rerun.load_merged_per_species_metadata', fake_load_merged_per_species_metadata)
-    monkeypatch.setattr('amalgkit.rerun.merge_metadata_by_run', fake_merge_metadata_by_run)
     monkeypatch.setattr('amalgkit.rerun.save_exclusion_plot_pdf', fake_save_exclusion_plot_pdf)
 
     rerun_main(_build_args(tmp_path, check='finalize', species='Mus musculus'))
 
     assert observed['selected_species'] == ['Mus musculus']
-    assert observed['updated_runs'] == ['SRR002']
-    assert observed['plot_runs'] == ['SRR002']
+    result = pandas.read_csv(tmp_path / 'finalize' / 'metadata.tsv', sep='\t', dtype=str, keep_default_na=False)
+    assert result['sample_group'].tolist() == ['0001', 'leaf', 'NA']
+    assert result['batch_skip_reason'].tolist() == ['old skip', '', 'old skip']
+    assert observed['plot_runs'] == result['run'].tolist()
     assert os.path.basename(observed['plot_path']) == 'finalize_exclusion.pdf'
     assert (tmp_path / 'finalize' / 'metadata.tsv').exists()
 
@@ -528,7 +532,7 @@ def test_rerun_finalize_global_issue_overrides_species_subset_selection(tmp_path
             {'run': 'SRR003', 'extra_metric': 3},
         ])
 
-    def fake_merge_metadata_by_run(source_df, updated_metadata):
+    def fake_merge_metadata_by_run(source_df, updated_metadata, **kwargs):
         return source_df.copy()
 
     def fake_save_exclusion_plot_pdf(df_metadata, out_pdf_path, y_label, font_size):
@@ -643,7 +647,7 @@ def test_rerun_merge_failure_keeps_existing_outputs_unchanged(tmp_path, monkeypa
 
     monkeypatch.setattr('amalgkit.rerun.scan_quant_abundance_paths', lambda quant_dir, target_runs=None: {'SRR001': 'abundance'})
 
-    def fake_merge_species_quant_tables(sp, metadata, quant_dir, merge_dir, run_abundance_paths):
+    def fake_merge_species_quant_tables(sp, metadata, quant_dir, merge_dir, run_abundance_paths, **options):
         species_dir = os.path.join(merge_dir, 'Homo_sapiens')
         os.makedirs(species_dir, exist_ok=True)
         with open(os.path.join(species_dir, 'Homo_sapiens_est_counts.tsv'), 'w', encoding='utf-8') as handle:
@@ -975,3 +979,31 @@ def test_sanity_report_schema_is_deterministic_and_runtime_log_is_separate(tmp_p
     with open(runtime_log_path, encoding='utf-8') as handle:
         content = handle.read()
     assert '2026-01-01T00:00:00' in content
+
+
+def test_rerun_species_busco_requires_original_lineage_and_uses_command_defaults(tmp_path, monkeypatch):
+    from amalgkit.main import build_main_parser
+
+    metadata_path = tmp_path / 'metadata.tsv'
+    _write_metadata(metadata_path)
+    report = tmp_path / 'report.json'
+    _write_report(report, tmp_path, metadata_path, [{'check': 'busco'}], [
+        {'check': 'busco', 'severity': 'error', 'target_type': 'species', 'target_id': 'Mus musculus'}
+    ])
+    fasta_dir = tmp_path / 'fasta'
+    fasta_dir.mkdir()
+    (fasta_dir / 'Mus_musculus.fa').write_text('>tx\nATGC\n')
+    parser = build_main_parser()
+    command = ['rerun', '--out_dir', str(tmp_path), '--report', str(report), '--threads', '1']
+    with pytest.raises(ValueError, match='--lineage'):
+        rerun_main(parser.parse_args(command))
+
+    observed = []
+    def process(*, sp, args, fasta_path, tool, **_):
+        observed.append((sp, args.lineage, args.threads, pathlib.Path(fasta_path).name, tool))
+    monkeypatch.setattr('amalgkit.rerun.select_busco_tool', lambda args: args.tool)
+    monkeypatch.setattr('amalgkit.rerun.process_species_busco', process)
+    monkeypatch.setattr('amalgkit.rerun.generate_busco_species_plot',
+                        lambda **kwargs: pathlib.Path(kwargs['out_path']).write_bytes(b'plot'))
+    rerun_main(parser.parse_args([*command, '--lineage', 'mammalia_odb12', '--tool', 'busco']))
+    assert observed == [('Mus musculus', 'mammalia_odb12', 1, 'Mus_musculus.fa', 'busco')]

@@ -51,6 +51,12 @@ def validate_safe_path_component(value, label='Path component'):
     return component
 
 
+def _check_species_prefix(token, scientific_name):
+    if token.startswith(('.', 'tmp.')):
+        raise ValueError(f'Reserved species token {token!r} for {scientific_name!r}; choose a token without a "." or "tmp." prefix.')
+    return token
+
+
 def normalize_species_token(scientific_name, label='scientific_name-derived token'):
     raw_name = str(scientific_name).strip()
     if raw_name == '':
@@ -103,8 +109,9 @@ def resolve_species_token(scientific_name, explicit_token=None, label='species_t
                     token,
                 )
             )
-        return token
-    return normalize_species_token(scientific_name, label='scientific_name-derived {}'.format(label))
+    else:
+        token = normalize_species_token(scientific_name, label='scientific_name-derived {}'.format(label))
+    return _check_species_prefix(token, scientific_name)
 
 
 def validate_unique_species_tokens(species_and_tokens, context='species outputs'):

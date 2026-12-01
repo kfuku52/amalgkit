@@ -12,6 +12,7 @@ import numpy
 import pandas
 from amalgkit.table_io import read_annotation_tsv, read_identifier_tsv
 
+from amalgkit.output_contracts import read_count_matrix
 from amalgkit.imputation import impute_expression
 from amalgkit import __version__
 from amalgkit.cstmm_diagnostics import write_observed_pair_diagnostics, plot_observed_pair_diagnostics
@@ -19,6 +20,7 @@ from amalgkit.normalization_tmm import run_tmm_rounds_for_cstmm
 from amalgkit.orthology_utils import (
     DEFAULT_SINGLE_COPY_THRESHOLD,
     get_single_copy_orthogroup_mask,
+    orthogroup_gene_ids,
     validate_single_copy_threshold,
 )
 from amalgkit.runtime_utils import build_species_token_map
@@ -44,12 +46,7 @@ def _read_est_counts(dir_count, species_name):
     if len(infile) == 0:
         raise FileNotFoundError('No *est_counts.tsv files found: {}'.format(species_name))
     infile_path = os.path.join(species_dir, infile[0])
-    dat = read_identifier_tsv(infile_path, index_col=0)
-    if (dat.index.astype(str).str.strip() == '').any():
-        raise ValueError('CSTMM input requires nonempty target IDs: {}'.format(infile_path))
-    dat = dat.apply(pandas.to_numeric, errors='raise')
-    if dat.index.has_duplicates or not numpy.isfinite(dat.to_numpy(dtype=float)).all() or (dat < 0).any().any():
-        raise ValueError('CSTMM input requires unique target IDs and finite nonnegative counts: {}'.format(infile_path))
+    dat = read_count_matrix(infile_path, allow_positional_id=True)
     dat.columns = ['{}_{}'.format(species_name, col) for col in dat.columns]
     return dat
 
@@ -80,7 +77,8 @@ def _read_genecount_table(file_genecount):
 
 def _read_orthogroup_table(file_orthogroup_table):
     frame = read_annotation_tsv(file_orthogroup_table)
-    return frame.set_index(frame.columns[0])
+    id_column = next((col for col in ('busco_id', 'orthogroup_id') if col in frame), frame.columns[0])
+    return frame.set_index(id_column)
 
 
 def _load_uncorrected(dir_count, species_names):
@@ -117,8 +115,13 @@ def _index_cstmm_metadata(metadata_df):
     return metadata
 
 
-def _select_cstmm_inputs(uncorrected_by_species, metadata_path):
-    metadata = _index_cstmm_metadata(read_annotation_tsv(metadata_path))
+def read_cstmm_metadata(metadata_path):
+    return _index_cstmm_metadata(read_annotation_tsv(metadata_path))
+
+
+def _select_cstmm_inputs(uncorrected_by_species, metadata_path, metadata=None):
+    if metadata is None:
+        metadata = read_cstmm_metadata(metadata_path)
     metadata_ids = set(metadata['sample_id'])
     # Legacy count tables may include a length annotation. A metadata-backed
     # run named length is a sample and must remain in the normalization input.
@@ -273,7 +276,7 @@ def _get_df_exp_single_copy_ortholog(
     for species_name in spp_filled:
         counts = uncorrected_by_species[species_name]
         copies = pandas.to_numeric(df_gc.loc[df_singleog.index, species_name], errors='raise')
-        targets = df_singleog[species_name].fillna('').astype(str).str.strip()
+        targets = df_singleog[species_name].fillna('').map(lambda cell: ','.join(orthogroup_gene_ids(cell)))
         single = copies.eq(1)
         found = targets.isin(counts.index)
         mapped = counts.reindex(targets.to_list()).copy()
@@ -580,10 +583,10 @@ def _run_cstmm_python(
 
 
 def run_cstmm_python_single_species(dir_count, dir_cstmm, species_name, metadata_path=None,
-                                    imputation_options=None, reference_diagnostics=True):
+                                    imputation_options=None, reference_diagnostics=True, indexed_metadata=None):
     uncorrected = {species_name: _read_est_counts(dir_count=dir_count, species_name=species_name)}
     uncorrected, metadata = _select_cstmm_inputs(
-        uncorrected, metadata_path if metadata_path is not None else os.path.join(dir_count, 'metadata.tsv'))
+        uncorrected, metadata_path if metadata_path is not None else os.path.join(dir_count, 'metadata.tsv'), indexed_metadata)
     return _run_cstmm_python(
         uncorrected_by_species=uncorrected,
         df_sog=uncorrected[species_name],
@@ -604,13 +607,14 @@ def run_cstmm_python_multi_species(
     metadata_path=None,
     imputation_options=None,
     reference_diagnostics=True,
+    indexed_metadata=None,
 ):
     single_copy_threshold = validate_single_copy_threshold(single_copy_threshold)
     df_gc = _read_genecount_table(file_genecount=file_genecount)
     species_names = _get_spp_filled(dir_count=dir_count, df_gc=df_gc)
     uncorrected = _load_uncorrected(dir_count=dir_count, species_names=species_names)
     uncorrected, metadata = _select_cstmm_inputs(
-        uncorrected, metadata_path if metadata_path is not None else os.path.join(dir_count, 'metadata.tsv'))
+        uncorrected, metadata_path if metadata_path is not None else os.path.join(dir_count, 'metadata.tsv'), indexed_metadata)
     if len(uncorrected) == 1:
         print('Only one species remains after metadata selection; applying standard TMM.', flush=True)
         df_sog = next(iter(uncorrected.values()))

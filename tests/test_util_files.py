@@ -530,20 +530,19 @@ class TestGenerateMultispBuscoTable:
         assert 'Species_B' in result.columns
         assert result.shape[0] == 2
 
-    def test_raises_when_all_busco_tables_fail_to_parse(self, tmp_path, monkeypatch):
+    def test_reports_every_bad_busco_table_without_replacing_previous_output(self, tmp_path):
         busco_dir = tmp_path / 'busco'
         busco_dir.mkdir()
-        (busco_dir / 'Species_A.tsv').write_text('x')
+        (busco_dir / 'Species_A.tsv').write_text('OG1\tComplete\tseq1\t1\t2\t-\t-\n')
+        (busco_dir / 'Species_B.tsv').write_text('')
+        (busco_dir / 'Species_C.tsv.gz').write_bytes(b'not gzip')
         outfile = tmp_path / 'merged.tsv'
+        outfile.write_text('previous result\n')
 
-        def fake_run_tasks(task_items, task_fn, max_workers):
-            return {}, [(task_items[0], RuntimeError('bad table'))]
+        with pytest.raises(ValueError, match=r'Failed to parse BUSCO tables:.*Species_B.*Species_C'):
+            generate_multisp_busco_table(str(busco_dir), str(outfile))
 
-        monkeypatch.setattr('amalgkit.util.run_tasks_with_optional_threads', fake_run_tasks)
-
-        with pytest.warns(UserWarning, match='Failed to parse BUSCO table'):
-            with pytest.raises(ValueError, match='Failed to parse any BUSCO table'):
-                generate_multisp_busco_table(str(busco_dir), str(outfile))
+        assert outfile.read_text() == 'previous result\n'
 
     def test_raises_on_duplicate_species_label_after_filename_parsing(self, tmp_path):
         busco_dir = tmp_path / 'busco'

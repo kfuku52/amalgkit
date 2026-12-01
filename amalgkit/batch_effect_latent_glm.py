@@ -27,20 +27,6 @@ class _LatentFit:
     postprocessing: list = field(default_factory=list)
 
 
-def _build_design_matrix(metadata_df, sample_group_column='sample_group'):
-    sample_count = metadata_df.shape[0]
-    intercept = numpy.ones((sample_count, 1), dtype=float)
-    if sample_group_column not in metadata_df.columns:
-        return intercept, ['Intercept']
-    sample_groups = metadata_df.loc[:, sample_group_column].fillna('unknown').astype(str).str.strip()
-    sample_groups = sample_groups.mask(sample_groups.eq(''), 'unknown')
-    dummies = pandas.get_dummies(sample_groups, drop_first=True, dtype=float)
-    if dummies.shape[1] == 0:
-        return intercept, ['Intercept']
-    matrix = numpy.column_stack([intercept, dummies.to_numpy(dtype=float)])
-    return matrix, ['Intercept'] + list(dummies.columns)
-
-
 def _orthonormal_basis(matrix):
     return orthogonal_basis(matrix)
 

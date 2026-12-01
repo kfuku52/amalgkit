@@ -99,6 +99,28 @@ def build_parser(command_handlers, command_names, version, prog=None):
     )
     subparsers = parser.add_subparsers()
 
+    pp_quant_reference = argparse.ArgumentParser(add_help=False)
+    pp_quant_reference.add_argument('--index_dir', metavar='PATH', default=None, type=str, required=False, action='store',
+                     help='default=%(default)s: PATH to index directory. Only required if index directory is not '
+                          'out_dir/index/')
+    pp_quant_reference.add_argument('--quant_backend', metavar='auto|kallisto|oarfish', default='auto', type=str, required=False, action='store',
+                     choices=['auto', 'kallisto', 'oarfish'],
+                     help='default=%(default)s: Quantification backend. "auto" uses metadata to choose kallisto for short-read runs and oarfish for long-read runs.')
+    pp_quant_reference.add_argument('--oarfish_seq_tech', metavar='auto|ont-cdna|ont-drna|pac-bio|pac-bio-hifi', default='auto', type=str, required=False, action='store',
+                     choices=['auto', 'ont-cdna', 'ont-drna', 'pac-bio', 'pac-bio-hifi'],
+                     help='default=%(default)s: Override oarfish sequencing-technology preset. "auto" infers ONT/PacBio subtype from metadata where possible.')
+    pp_quant_reference.add_argument('--oarfish_options', metavar='STR', default=None, type=str, required=False, action='store',
+                     help='default=%(default)s: Additional shell-style option string passed through to `oarfish`. Example: --oarfish_options "--filter-group no-filters --model-coverage".')
+    pp_quant_reference.add_argument('--fasta_dir', metavar='PATH', default='inferred', type=str, required=False, action='store',
+                     help='default=%(default)s: "inferred" = out_dir/fasta. '
+                          'PATH to directory containing reference transcriptome fasta files used when building backend-specific quant indices '
+                          '(see --build_index; kallisto .idx or oarfish .mmi). '
+                          'The filename stem must match "scientific_name" with spaces replaced by underscores; '
+                          'the legacy _for_kallisto_index stem suffix is also accepted. '
+                          'Accepted file suffixes include .fa, .fasta, .fa.gz, and .fasta.gz. '
+                          'Remove assembly/version suffixes from downloaded filenames. '
+                          'Example: Arabidopsis_thaliana.fasta for Arabidopsis thaliana.')
+
     pp_tau = argparse.ArgumentParser(add_help=False)
     pp_tau.add_argument('--tau_unit', choices=['run', 'biosample', 'donor'], default='run',
                         help='default=%(default)s: Equal-weight unit for linear-scale tau means. '
@@ -479,13 +501,7 @@ def build_parser(command_handlers, command_names, version, prog=None):
     pge.set_defaults(handler=command_handlers['getfastq'])
 
     pqu_help = 'Estimating transcript abundance with auto-selected kallisto/oarfish backend. See `amalgkit quant -h`'
-    pqu = subparsers.add_parser('quant', help=pqu_help, parents=[pp_out, pp_meta, pp_threads, pp_internal_jobs, pp_cpu_budget, pp_redo, pp_batch])
-    pqu.add_argument('--quant_backend', metavar='auto|kallisto|oarfish', default='auto', type=str, required=False, action='store',
-                     choices=['auto', 'kallisto', 'oarfish'],
-                     help='default=%(default)s: Quantification backend. "auto" uses metadata to choose kallisto for short-read runs and oarfish for long-read runs.')
-    pqu.add_argument('--oarfish_seq_tech', metavar='auto|ont-cdna|ont-drna|pac-bio|pac-bio-hifi', default='auto', type=str, required=False, action='store',
-                     choices=['auto', 'ont-cdna', 'ont-drna', 'pac-bio', 'pac-bio-hifi'],
-                     help='default=%(default)s: Override oarfish sequencing-technology preset. "auto" infers ONT/PacBio subtype from metadata where possible.')
+    pqu = subparsers.add_parser('quant', help=pqu_help, parents=[pp_out, pp_meta, pp_threads, pp_internal_jobs, pp_cpu_budget, pp_redo, pp_batch, pp_quant_reference])
     pqu.add_argument('--kallisto_options', metavar='STR', default=None, type=str, required=False, action='store',
                      help='default=%(default)s: Additional shell-style option string passed through to `kallisto quant`. Example for a confirmed reverse-stranded library: --kallisto_options="--rf-stranded".')
     pqu.add_argument('--fragment_length_file', metavar='PATH', default=None, type=str,
@@ -499,24 +515,10 @@ def build_parser(command_handlers, command_names, version, prog=None):
     pqu.add_argument('--fragment_length_policy', choices=['assume', 'error'], default='assume',
                      help='default=%(default)s: Missing single-end fragment mean/SD: assume warns and fills only '
                           'missing mean with 200 bp and SD with 20 bp; error stops. Invalid values always fail.')
-    pqu.add_argument('--oarfish_options', metavar='STR', default=None, type=str, required=False, action='store',
-                     help='default=%(default)s: Additional shell-style option string passed through to `oarfish`. Example: --oarfish_options "--filter-group no-filters --model-coverage".')
     pqu.add_argument('--verified_fastq_proof', metavar='PATH', default=None,
                      help='Private fresh FASTQ verification receipt from a trusted workflow. Recheck file identity before reuse.')
-    pqu.add_argument('--index_dir', metavar='PATH', default=None, type=str, required=False, action='store',
-                     help='default=%(default)s: PATH to index directory. Only required if index directory is not '
-                          'out_dir/index/')
     pqu.add_argument('--clean_fastq', metavar='yes|no', default='yes', type=strtobool, required=False, action='store',
                      help='default=%(default)s: Remove getfastq-processed fastq files when quant is successfully completed.')
-    pqu.add_argument('--fasta_dir', metavar='PATH', default='inferred', type=str, required=False, action='store',
-                     help='default=%(default)s: "inferred" = out_dir/fasta. '
-                          'PATH to directory containing reference transcriptome fasta files used when building backend-specific quant indices '
-                          '(see --build_index; kallisto .idx or oarfish .mmi). '
-                          'The filename stem must match "scientific_name" with spaces replaced by underscores; '
-                          'the legacy _for_kallisto_index stem suffix is also accepted. '
-                          'Accepted file suffixes include .fa, .fasta, .fa.gz, and .fasta.gz. '
-                          'Remove assembly/version suffixes from downloaded filenames. '
-                          'Example: Arabidopsis_thaliana.fasta for Arabidopsis thaliana.')
     pqu.add_argument('--build_index', metavar='yes|no', default='no', type=strtobool, required=False, action='store',
                      help='default=%(default)s: Allows AMALGKIT to build quant backend indices from reference fasta files '
                           '(kallisto .idx or oarfish .mmi, depending on the selected backend). '
@@ -543,11 +545,19 @@ def build_parser(command_handlers, command_names, version, prog=None):
     pmg.add_argument('--legacy_kallisto_run_info', action='store_true',
                      help='Allow selected legacy kallisto runs without run-info JSON; record their length model as effective.')
 
-    pbu_help = 'Generating BUSCO tables for amalgkit cstmm/csfilter. See `amalgkit busco -h`'
-    pbu = subparsers.add_parser('busco', help=pbu_help, parents=[pp_out, pp_meta, pp_threads, pp_internal_jobs, pp_cpu_budget, pp_redo, pp_download])
-    pbu.add_argument('--tool', metavar='auto|busco|compleasm', default='auto', type=str, required=False, action='store',
+    pp_busco_tool = argparse.ArgumentParser(add_help=False)
+    pp_busco_tool.add_argument('--tool', metavar='auto|busco|compleasm', default='auto', type=str, required=False, action='store',
                      choices=['auto', 'busco', 'compleasm'],
                      help='default=%(default)s: Tool for BUSCO table generation.')
+    pp_busco_tool.add_argument('--busco_exe', metavar='PATH', default='busco', type=str, required=False, action='store',
+                     help='default=%(default)s: PATH to busco executable.')
+    pp_busco_tool.add_argument('--compleasm_exe', metavar='PATH', default='compleasm', type=str, required=False, action='store',
+                     help='default=%(default)s: PATH to compleasm executable.')
+    pp_busco_tool.add_argument('--tool_args', metavar='STR', default=None, type=str, required=False, action='store',
+                     help='Additional arguments passed to the selected tool. For BUSCO, --download is managed from --lineage and cannot be supplied here.')
+
+    pbu_help = 'Generating BUSCO tables for amalgkit cstmm/csfilter. See `amalgkit busco -h`'
+    pbu = subparsers.add_parser('busco', help=pbu_help, parents=[pp_busco_tool, pp_out, pp_meta, pp_threads, pp_internal_jobs, pp_cpu_budget, pp_redo, pp_download])
     pbu.add_argument('--lineage', metavar='STR', default=None, type=str, required=True, action='store',
                      help='Lineage dataset name (e.g., eukaryota_odb12).')
     pbu.add_argument('--fasta_dir', metavar='PATH', default='inferred', type=str, required=False, action='store',
@@ -556,12 +566,6 @@ def build_parser(command_handlers, command_names, version, prog=None):
                      help='Optional: single fasta path to process (requires --species).')
     pbu.add_argument('--species', metavar='STR', default=None, type=str, required=False, action='store',
                      help='Optional: species name used with --fasta (e.g., "Homo sapiens").')
-    pbu.add_argument('--busco_exe', metavar='PATH', default='busco', type=str, required=False, action='store',
-                     help='default=%(default)s: PATH to busco executable.')
-    pbu.add_argument('--compleasm_exe', metavar='PATH', default='compleasm', type=str, required=False, action='store',
-                     help='default=%(default)s: PATH to compleasm executable.')
-    pbu.add_argument('--tool_args', metavar='STR', default=None, type=str, required=False, action='store',
-                     help='Additional arguments passed to the selected tool. For BUSCO, --download is managed from --lineage and cannot be supplied here.')
     pbu.add_argument('--tool_timeout_seconds', metavar='INT', default=172800, type=int,
                      required=False, action='store',
                      help='default=%(default)s (48 h): Wall-clock timeout applied to each external\n'
@@ -758,7 +762,7 @@ def build_parser(command_handlers, command_names, version, prog=None):
     pfi.set_defaults(handler=command_handlers['finalize'])
 
     psa_help = 'Checking the integrity of AMALGKIT input and output files. See `amalgkit sanity -h`'
-    psa = subparsers.add_parser('sanity', help=psa_help, parents=[pp_out, pp_meta, pp_threads])
+    psa = subparsers.add_parser('sanity', help=psa_help, parents=[pp_out, pp_meta, pp_threads, pp_quant_reference])
     psa.add_argument('--index', required=False, action='store_true',
                      help='set this option if you want to check for availability of index files '
                           'based on species name in metadata file.')
@@ -785,14 +789,11 @@ def build_parser(command_handlers, command_names, version, prog=None):
                      help='default=%(default)s: Optional comma-separated run IDs to limit sanity checks.')
     psa.add_argument('--species', metavar='SPECIES1,SPECIES2,...', default=None, type=str, required=False, action='store',
                      help='default=%(default)s: Optional comma-separated scientific_name values to limit sanity checks.')
-    psa.add_argument('--index_dir', metavar='PATH', default=None, type=str, required=False, action='store',
-                     help='default=%(default)s: PATH to index directory. Only required if index directory is not '
-                          'out_dir/index/')
     psa.add_argument('--quant_dir', metavar='PATH', default=None, type=str, required=False, action='store',
                      help='default=%(default)s: PATH to quant directory. Only required if quant directory is not '
                           'out_dir/quant/')
     psa.add_argument('--getfastq_dir', metavar='PATH', default=None, type=str, required=False, action='store',
-                     help='default=%(default)s: PATH to index directory. Only required if getfastq directory is not '
+                     help='default=%(default)s: PATH to getfastq directory. Only required if getfastq directory is not '
                           'out_dir/getfastq/')
     psa.add_argument('--merge_dir', metavar='PATH', default=None, type=str, required=False, action='store',
                      help='default=%(default)s: PATH to merge directory. Only required if merge directory is not '
@@ -818,9 +819,11 @@ def build_parser(command_handlers, command_names, version, prog=None):
     psa.set_defaults(handler=command_handlers['sanity'])
 
     pre_help = 'Rerunning failed outputs based on amalgkit sanity report. See `amalgkit rerun -h`'
-    pre = subparsers.add_parser('rerun', help=pre_help, parents=[pp_threads, pp_internal_jobs, pp_cpu_budget, pp_download])
+    pre = subparsers.add_parser('rerun', help=pre_help, parents=[pp_busco_tool, pp_threads, pp_internal_jobs, pp_cpu_budget, pp_download, pp_quant_reference])
     pre.add_argument('--out_dir', metavar='PATH', default='./', type=str, required=False, action='store',
                      help='default=%(default)s: Workspace root. Used to infer --report when --report inferred.')
+    pre.add_argument('--lineage', metavar='STR', default=None,
+                     help='Original BUSCO lineage dataset. Required when repairing species BUSCO tables.')
     pre.add_argument('--report', metavar='PATH|inferred', default='inferred', type=str, required=False, action='store',
                      help='default=%(default)s: PATH to sanity_report.json. "inferred" = out_dir/sanity/sanity_report.json')
     pre.add_argument('--metadata', metavar='PATH|report|inferred', default='report', type=str, required=False, action='store',
@@ -860,7 +863,7 @@ def build_parser(command_handlers, command_names, version, prog=None):
     pin.add_argument('--seqkit_exe', metavar='PATH', default='seqkit', type=str, required=False, action='store',
                      help='default=%(default)s: PATH to seqkit executable used for FASTQ statistics scanning.')
     pin.add_argument('--getfastq_dir', metavar='PATH', default=None, type=str, required=False, action='store',
-                     help='default=%(default)s: PATH to index directory. Only required if getfastq directory is not '
+                     help='default=%(default)s: PATH to getfastq directory. Only required if getfastq directory is not '
                           'out_dir/getfastq/')
     pin.add_argument('--output_metadata', metavar='PATH', default=None, type=str, required=False, action='store',
                      help='default=%(default)s: Explicit output path for the generated metadata table. '

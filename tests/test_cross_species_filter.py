@@ -212,6 +212,16 @@ def test_single_copy_selection_uses_shared_percentage_and_retains_missing_orthol
     assert at_100.index.tolist() == ['OG100']
 
 
+def test_load_expression_tables_distinguishes_dotted_species_tokens(tmp_path):
+    for sp, value in [('A', 1), ('A.v2', 2)]:
+        for stage in ('no', 'uncorrected'):
+            (tmp_path / f'{sp}.{stage}.tc.tsv').write_text(f'target_id\t0001\nNA\t{value}\n')
+    tables = _load_expression_tables(str(tmp_path), ['A', 'A.v2'], 'no')
+    for group in tables.values():
+        assert group['A'].loc['NA', '0001'] == 1
+        assert group['A.v2'].loc['NA', '0001'] == 2
+
+
 def test_load_expression_tables_reports_all_missing_species_tables(tmp_path):
     (tmp_path / 'Species_A.no.tc.tsv').touch()
     (tmp_path / 'Species_B.uncorrected.tc.tsv').touch()

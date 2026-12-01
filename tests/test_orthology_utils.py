@@ -11,6 +11,14 @@ from amalgkit.orthology_utils import (
 )
 
 
+@pytest.mark.parametrize('last', [' ', 'OG', ' OG '])
+def test_orthogroup_counts_require_unambiguous_keys(tmp_path, last):
+    path = tmp_path / 'orthogroups.tsv'
+    path.write_text(f'busco_id\tA\nOG\tg1\n{last}\tg2\n')
+    with pytest.raises(ValueError, match='unique, nonempty busco_id'):
+        orthogroup2genecount(path, tmp_path / 'counts.tsv', ['A'])
+
+
 def test_busco_merge_preserves_quoted_annotation(tmp_path):
     busco_dir = tmp_path / 'busco'
     busco_dir.mkdir()
@@ -69,10 +77,10 @@ def test_orthogroup_gene_counts_preserve_tokens_and_input_species_order(tmp_path
         'orthogroup_id\tSpecies_B\tSpecies_A\tSpecies_C\n'
         '0001\t1\t1\t0\n'
         'NA\t0\t1\t2\n'
-        'OG3\t2\t2\t2\n'
-        'OG4\t1\t1\t3\n'
+        'OG3\t0\t1\t1\n'
+        'OG4\t0\t1\t2\n'
         'OG5\t1\t1\t2\n'
-        'OG6\t2\t0\t0\n'
+        'OG6\t1\t0\t0\n'
         'OG7\t1\t1\t1\n'
     )
 

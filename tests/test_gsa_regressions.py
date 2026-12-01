@@ -226,14 +226,16 @@ def test_measured_overlay_preserves_captured_annotations(tmp_path):
 
 
 @pytest.mark.parametrize('measured_source', [False, True])
-def test_matching_gsa_stats_preserve_content_provenance(tmp_path, measured_source):
-    row = manifest_row()
-    metadata = Metadata.from_DataFrame(pandas.DataFrame([measured(row) if measured_source else row]))
-    directory = tmp_path / 'getfastq/CRR0001'
+@pytest.mark.parametrize('run,digest', [('CRR0001', 'a' * 64), ('0001', '0' * 63 + '1'), ('NA', '1' * 64)])
+def test_matching_gsa_stats_preserve_content_provenance(tmp_path, measured_source, run, digest):
+    row = manifest_row(run=run)
+    stats = measured(row, fingerprint=digest)
+    metadata = Metadata.from_DataFrame(pandas.DataFrame([stats if measured_source else row]))
+    directory = tmp_path / 'getfastq' / run
     directory.mkdir(parents=True)
-    pandas.DataFrame([measured(row)]).to_csv(directory / 'getfastq_stats.tsv', sep='\t', index=False)
+    pandas.DataFrame([stats]).to_csv(directory / 'getfastq_stats.tsv', sep='\t', index=False)
     merge.merge_fastp_stats_into_metadata(metadata, str(tmp_path), max_workers=1)
-    assert metadata.df.loc[0, 'gsa_input_fingerprint'] == 'a' * 64
+    assert metadata.df.loc[0, 'gsa_input_fingerprint'] == digest
     assert metadata.df.loc[0, 'read_count_status'] == 'measured'
     assert metadata.df.loc[0, 'total_spots'] == 4
 

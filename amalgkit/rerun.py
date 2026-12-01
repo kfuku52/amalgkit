@@ -9,9 +9,10 @@ from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pandas
-from amalgkit.table_io import read_identifier_tsv
+from amalgkit.table_io import read_annotation_tsv, read_identifier_tsv as read_identifier_tsv
 
-from amalgkit.arg_utils import clone_namespace
+from amalgkit.arg_utils import clone_namespace, namespace_to_dict
+from amalgkit.main import build_main_parser
 from amalgkit.command_context import PerSpeciesTableContext
 from amalgkit.exceptions import AmalgkitExit
 from amalgkit.filter_utils import (
@@ -21,7 +22,7 @@ from amalgkit.filter_utils import (
     save_exclusion_plot_pdf,
     staged_output_dir,
 )
-from amalgkit.finalize import _build_per_species_args, _copy_species_tables
+from amalgkit.finalize import FINALIZE_BATCH_COLUMNS, _build_per_species_args, _copy_species_tables
 from amalgkit.getfastq import getfastq_main
 from amalgkit.merge import (
     collect_valid_run_ids,
@@ -30,11 +31,13 @@ from amalgkit.merge import (
     merge_species_quant_tables,
     scan_quant_abundance_paths,
 )
-from amalgkit.metadata_utils import Metadata, load_metadata, write_updated_metadata
+from amalgkit.metadata_utils import Metadata, load_metadata, metadata_species_token_map, write_updated_metadata
 from amalgkit.output_utils import atomic_output_path
+from amalgkit.parallel_utils import resolve_thread_worker_allocation, resolve_total_core_budget
 from amalgkit.per_species_tables import generate_per_species_tables, resolve_per_species_input
 from amalgkit.quant import (
     build_quant_tasks,
+    metadata_with_quant_input_sra_stats_for_tasks,
     check_quant_dependencies,
     prepare_quant_runtime_context,
     quant_main,
@@ -44,7 +47,7 @@ from amalgkit.runtime_utils import (
     resolve_species_token,
     safe_join_component,
     validate_safe_path_component,
-    validate_unique_species_tokens,
+    validate_unique_species_tokens as validate_unique_species_tokens,
 )
 from amalgkit.busco import (
     build_busco_species_token_map,
@@ -361,31 +364,7 @@ def _normalize_species_dir_name(species, explicit_token=None):
 
 
 def _build_rerun_species_token_map(metadata):
-    species_names = metadata.df['scientific_name'].fillna('').astype(str).str.strip()
-    if 'species_token' in metadata.df.columns:
-        explicit_tokens = metadata.df['species_token'].fillna('').astype(str).str.strip()
-    else:
-        explicit_tokens = pandas.Series('', index=metadata.df.index)
-    validate_unique_species_tokens(
-        list(zip(species_names.tolist(), explicit_tokens.tolist())),
-        context='rerun output',
-    )
-    token_by_species = {}
-    for species, explicit_token in zip(species_names.tolist(), explicit_tokens.tolist()):
-        if species == '':
-            continue
-        token = _normalize_species_dir_name(species, explicit_token)
-        previous_token = token_by_species.get(species)
-        if previous_token is not None and previous_token != token:
-            raise ValueError(
-                'Scientific name has conflicting species_token values: {} ({}, {})'.format(
-                    species,
-                    previous_token,
-                    token,
-                )
-            )
-        token_by_species[species] = token
-    return token_by_species
+    return metadata_species_token_map(metadata.df, context='rerun output')
 
 
 def _create_staging_root(target_root, prefix):
@@ -882,7 +861,7 @@ def _copy_existing_merge_species_dirs(
 def _load_existing_metadata_table(path):
     if not os.path.isfile(path):
         return None
-    return read_identifier_tsv(path, identifier_columns=('run', 'biosample', 'donor', 'bioproject'), low_memory=False)
+    return read_annotation_tsv(path, low_memory=False)
 
 
 def _print_targets(label, targets):
@@ -1008,6 +987,11 @@ def _build_rerun_manifest(report_path, out_dir, metadata_path, requested_checks,
     }
 
 
+def _command_args(args, command, *required_options):
+    defaults = build_main_parser().parse_args([command, *required_options])
+    return clone_namespace(defaults, **namespace_to_dict(args))
+
+
 def rerun_getfastq_check(args, metadata, target_runs, dry_run=False):
     print('rerun getfastq', flush=True)
     _print_targets('target_runs', target_runs)
@@ -1020,7 +1004,7 @@ def rerun_getfastq_check(args, metadata, target_runs, dry_run=False):
     try:
         redo = _resolve_rerun_redo(args)
         runtime_args = clone_namespace(
-            args,
+            _command_args(args, 'getfastq'),
             metadata=temp_metadata,
             redo=redo,
             batch=None,
@@ -1045,7 +1029,7 @@ def rerun_quant_check(args, metadata, target_runs, dry_run=False):
     try:
         redo = _resolve_rerun_redo(args)
         runtime_args = clone_namespace(
-            args,
+            _command_args(args, 'quant'),
             metadata=temp_metadata,
             redo=redo,
             batch=None,
@@ -1069,7 +1053,7 @@ def rerun_index_check(args, metadata, target_species, dry_run=False):
     try:
         redo = _resolve_rerun_redo(args)
         runtime_args = clone_namespace(
-            args,
+            _command_args(args, 'quant'),
             metadata=temp_metadata,
             build_index=True,
             clean_fastq=False,
@@ -1078,12 +1062,19 @@ def rerun_index_check(args, metadata, target_species, dry_run=False):
         )
         subset_loaded = load_metadata(runtime_args)
         tasks = build_quant_tasks(subset_loaded)
-        backend_by_run, oarfish_seq_tech_by_run = resolve_quant_backends_for_tasks(runtime_args, subset_loaded, tasks)
-        check_quant_dependencies(backend_by_run)
+        threads, jobs, _ = resolve_thread_worker_allocation(
+            requested_threads=runtime_args.threads, requested_workers=runtime_args.internal_jobs,
+            internal_cpu_budget=runtime_args.internal_cpu_budget, worker_option_name='internal_jobs',
+            context='rerun index:', task_count=len(tasks),
+        )
+        runtime_args = clone_namespace(runtime_args, threads=threads, internal_jobs=jobs)
+        quant_metadata = metadata_with_quant_input_sra_stats_for_tasks(runtime_args, subset_loaded, tasks)
+        backend_by_run, oarfish_seq_tech_by_run = resolve_quant_backends_for_tasks(runtime_args, quant_metadata, tasks)
+        check_quant_dependencies(backend_by_run, runtime_args)
         prepare_quant_runtime_context(
             runtime_args,
             tasks,
-            metadata=subset_loaded,
+            metadata=quant_metadata,
             backend_by_run=backend_by_run,
             oarfish_seq_tech_by_run=oarfish_seq_tech_by_run,
         )
@@ -1112,14 +1103,15 @@ def rerun_merge_check(args, metadata, target_species, force_all_species=False, d
         relative_paths=target_species_dirs + MERGE_ROOT_OUTPUT_FILES,
         redo=redo,
     )
-    stage_root = _create_staging_root(merge_dir, prefix='amalgkit_rerun_merge_')
-    stage_payload_dir = os.path.join(stage_root, 'payload')
-    os.makedirs(stage_payload_dir, exist_ok=True)
     run_abundance_paths = scan_quant_abundance_paths(
         quant_dir=quant_dir,
         target_runs=set(collect_valid_run_ids(metadata.df.loc[:, 'run'].values)) if 'run' in metadata.df.columns else None,
     )
+    total_budget = resolve_total_core_budget(getattr(args, 'threads', 'auto'), getattr(args, 'internal_cpu_budget', 'auto'))
+    stage_root = _create_staging_root(merge_dir, prefix='amalgkit_rerun_merge_')
     try:
+        stage_payload_dir = os.path.join(stage_root, 'payload')
+        os.makedirs(stage_payload_dir, exist_ok=True)
         for species in target_species:
             merge_species_quant_tables(
                 sp=species,
@@ -1127,6 +1119,7 @@ def rerun_merge_check(args, metadata, target_species, force_all_species=False, d
                 quant_dir=quant_dir,
                 merge_dir=stage_payload_dir,
                 run_abundance_paths=run_abundance_paths,
+                species_token=species_token_by_name[species], read_workers=total_budget,
             )
         _copy_existing_merge_species_dirs(
             source_merge_dir=merge_dir,
@@ -1188,6 +1181,12 @@ def rerun_busco_check(args, metadata, target_species, rebuild_summary_only=False
         redo=redo,
     )
     runtime_args = clone_namespace(args, redo=redo)
+    if target_species:
+        lineage = str(getattr(args, 'lineage', None) or '').strip()
+        if not lineage:
+            raise ValueError('BUSCO species repair requires --lineage from the original run.')
+        runtime_args = _command_args(runtime_args, 'busco', '--lineage', lineage)
+        runtime_args.threads = resolve_total_core_budget(runtime_args.threads, runtime_args.internal_cpu_budget)
     with staged_output_dir(busco_dir, redo=True, prefix='amalgkit_rerun_busco_') as stage_busco_dir:
         if os.path.isdir(busco_dir):
             shutil.copytree(busco_dir, stage_busco_dir, dirs_exist_ok=True)
@@ -1258,9 +1257,9 @@ def rerun_finalize_check(args, metadata, target_species, force_all_species=False
     stage_root = _create_staging_root(finalize_dir, prefix='amalgkit_rerun_finalize_')
     tmp_out_dir = os.path.join(stage_root, 'generated')
     stage_payload_dir = os.path.join(stage_root, 'payload')
-    os.makedirs(tmp_out_dir, exist_ok=True)
-    os.makedirs(stage_payload_dir, exist_ok=True)
     try:
+        os.makedirs(tmp_out_dir, exist_ok=True)
+        os.makedirs(stage_payload_dir, exist_ok=True)
         per_species_args = _build_per_species_args(args=resolve_args, input_dir=input_dir, tmp_out_dir=tmp_out_dir)
         per_species_args = clone_namespace(per_species_args, redo=redo)
         generate_per_species_tables(
@@ -1281,7 +1280,7 @@ def rerun_finalize_check(args, metadata, target_species, force_all_species=False
         updated_metadata = load_merged_per_species_metadata(per_species_dir=per_species_dir)
         existing_finalize_metadata = _load_existing_metadata_table(os.path.join(finalize_dir, 'metadata.tsv'))
         source_df = metadata.df if existing_finalize_metadata is None else existing_finalize_metadata
-        merged_metadata = merge_metadata_by_run(source_df, updated_metadata)
+        merged_metadata = merge_metadata_by_run(source_df, updated_metadata, overwrite_columns=FINALIZE_BATCH_COLUMNS)
         merged_metadata.to_csv(os.path.join(stage_payload_dir, 'metadata.tsv'), sep='\t', index=False)
         save_exclusion_plot_pdf(
             df_metadata=merged_metadata,

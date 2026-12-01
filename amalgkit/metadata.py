@@ -17,7 +17,7 @@ from amalgkit.gsa import fetch_gsa_metadata, is_gsa_accession
 from amalgkit.metadata_utils import Metadata
 from amalgkit.output_utils import atomic_output_path, sanitize_dataframe_for_tsv
 from amalgkit.runtime_utils import (
-    normalize_species_token,
+    normalize_species_token as normalize_species_token,
     resolve_species_token,
     safe_join_component,
     validate_safe_path_component,
@@ -639,7 +639,7 @@ def _run_single_query(
 
 
 def _sanitize_species_token(species_name):
-    return normalize_species_token(species_name, label='species token')
+    return resolve_species_token(species_name, label='species token')
 
 
 def _query_output_token(query_label):
@@ -667,7 +667,6 @@ def _load_species_list(species_tsv, limit=None, include_tokens=False):
         raise ValueError('--species_limit must be >= 1.')
     species = []
     species_pairs = []
-    seen = set()
     seen_tokens = set()
     token_by_species = {}
     has_species_token = 'species_token' in species_df.columns
@@ -692,7 +691,6 @@ def _load_species_list(species_tsv, limit=None, include_tokens=False):
             continue
         if species_token in seen_tokens:
             raise ValueError('Duplicate species_token detected in species_tsv: {}'.format(species_token))
-        seen.add(normalized)
         seen_tokens.add(species_token)
         token_by_species[normalized] = species_token
         species_pairs.append((normalized, species_token))

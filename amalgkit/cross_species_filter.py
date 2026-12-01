@@ -28,6 +28,7 @@ from amalgkit.orthology_utils import (
     generate_multisp_busco_table,
     get_single_copy_orthogroup_mask,
     orthogroup2genecount,
+    orthogroup_gene_ids,
     validate_single_copy_threshold,
 )
 from amalgkit.outlier_utils import flag_margin_outliers
@@ -211,44 +212,21 @@ def _prepare_metadata_table(dir_cross_species_input_table, selected_sample_group
 
 
 def _load_expression_tables(dir_cross_species_input_table, spp_filled, batch_effect_alg):
-    all_files = [
-        name
-        for name in sorted(os.listdir(dir_cross_species_input_table))
-        if name.endswith('.tc.tsv') and os.path.isfile(os.path.join(dir_cross_species_input_table, name))
-    ]
-    uncorrected_suffix = '.uncorrected.tc.tsv'
-    corrected_suffix = '.{}.tc.tsv'.format(batch_effect_alg)
     out = {'uncorrected': {}, 'corrected': {}}
-    matched_tables = {}
+    paths_by_species = {}
     missing_tables = []
     for sp in spp_filled:
-        species_prefix = '{}.'.format(sp)
-        uncorrected_matches = [name for name in all_files if name.startswith(species_prefix) and name.endswith(uncorrected_suffix)]
-        corrected_matches = [name for name in all_files if name.startswith(species_prefix) and name.endswith(corrected_suffix) and not name.endswith(uncorrected_suffix)]
-        if len(uncorrected_matches) > 1:
-            raise ValueError('Multiple uncorrected tc tables matched species {}: {}'.format(sp, ', '.join(uncorrected_matches)))
-        if len(corrected_matches) > 1:
-            raise ValueError('Multiple corrected tc tables matched species {}: {}'.format(sp, ', '.join(corrected_matches)))
-        missing_for_species = []
-        if len(uncorrected_matches) == 0:
-            missing_for_species.append('{}{}'.format(sp, uncorrected_suffix))
-        if len(corrected_matches) == 0:
-            missing_for_species.append('{}{}'.format(sp, corrected_suffix))
-        if missing_for_species:
-            missing_tables.append('{}: {}'.format(sp, ', '.join(missing_for_species)))
-            continue
-        matched_tables[sp] = (uncorrected_matches[0], corrected_matches[0])
+        names = {'uncorrected': f'{sp}.uncorrected.tc.tsv', 'corrected': f'{sp}.{batch_effect_alg}.tc.tsv'}
+        paths = {stage: os.path.join(dir_cross_species_input_table, name) for stage, name in names.items()}
+        missing = [names[stage] for stage, path in paths.items() if not os.path.isfile(path)]
+        if missing:
+            missing_tables.append(f"{sp}: {', '.join(missing)}")
+        paths_by_species[sp] = paths
     if missing_tables:
-        raise FileNotFoundError(
-            'Required cross-species expression table(s) are missing: {}.'.format('; '.join(missing_tables))
-        )
-    for sp, (uncorrected_name, corrected_name) in matched_tables.items():
-        uncorrected_path = os.path.join(dir_cross_species_input_table, uncorrected_name)
-        corrected_path = os.path.join(dir_cross_species_input_table, corrected_name)
-        out['uncorrected'][sp] = read_identifier_tsv(uncorrected_path, index_col=0, low_memory=False)
-        out['corrected'][sp] = read_identifier_tsv(corrected_path, index_col=0, low_memory=False)
-        out['uncorrected'][sp].columns = out['uncorrected'][sp].columns.map(str)
-        out['corrected'][sp].columns = out['corrected'][sp].columns.map(str)
+        raise FileNotFoundError('Required cross-species expression table(s) are missing: {}.'.format('; '.join(missing_tables)))
+    for sp, paths in paths_by_species.items():
+        for stage, path in paths.items():
+            out[stage][sp] = read_identifier_tsv(path, index_col=0, low_memory=False)
     return out
 
 
@@ -286,16 +264,9 @@ def _extract_ortholog_unaveraged_expression_table(df_singleog, unaveraged_tcs):
             tc_prefixed = tc.copy(deep=False)
             tc_prefixed.index = tc_prefixed.index.astype(str)
             if sp not in gene_ids_by_species:
-                row_idx = []
-                present_ids = set()
-                for raw_gene_id in df_singleog.loc[:, sp].tolist():
-                    gene_id = '' if pandas.isna(raw_gene_id) else str(raw_gene_id).strip()
-                    if gene_id in {'', '-'} or ',' in gene_id:
-                        row_idx.append(None)
-                    else:
-                        row_idx.append(gene_id)
-                        present_ids.add(gene_id)
-                gene_ids_by_species[sp] = row_idx, present_ids
+                genes = df_singleog[sp].fillna('').map(orthogroup_gene_ids)
+                row_idx = [ids[0] if len(ids) == 1 else None for ids in genes]
+                gene_ids_by_species[sp] = row_idx, set(row_idx) - {None}
             row_idx, present_ids = gene_ids_by_species[sp]
             missing_ids = sorted(present_ids.difference(tc_prefixed.index))
             if len(missing_ids) > 0:
@@ -474,13 +445,6 @@ def _sample_group_color_map(values):
     unique_groups = list(dict.fromkeys(groups))
     cmap = plt.get_cmap('tab20')
     return {group: cmap(idx % max(1, cmap.N)) for idx, group in enumerate(unique_groups)}
-
-
-def _species_color_map(values):
-    species_values = [str(value) for value in values]
-    unique_species = list(dict.fromkeys(species_values))
-    cmap = plt.get_cmap('tab20b')
-    return {species: cmap(idx % max(1, cmap.N)) for idx, species in enumerate(unique_species)}
 
 
 def _save_sample_number_heatmap_pdf(df_metadata, out_pdf_path):
@@ -1252,8 +1216,6 @@ def _save_delta_pcc_plot(input_table_dir, out_pdf_path):
 def _save_overview_pdf(matrix_df, df_metadata, out_pdf_path, cache=None):
     os.makedirs(os.path.dirname(os.path.realpath(out_pdf_path)), exist_ok=True)
     fig, axes = plt.subplots(2, 2, figsize=(9.6, 7.2))
-    heatmap_path = out_pdf_path + '.heatmap.tmp.pdf'
-    _ = heatmap_path
     corr = (
         _resolve_correlation_matrix(
             matrix_df,

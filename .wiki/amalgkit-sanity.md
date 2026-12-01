@@ -44,6 +44,14 @@ amalgkit sanity --out_dir ./ --getfastq --quant --merge
 amalgkit sanity --out_dir ./ --check getfastq,index,quant
 ```
 
+`--check index` selects the reference for each included run using the same
+backend and sequencing-technology rules as `quant`. Short- and long-read
+indices can share the index directory. A missing reference for either required
+technology makes that species unavailable. Pass the same `--quant_backend`,
+`--oarfish_seq_tech`, `--oarfish_options` and reference path (`--index_dir`, `--fasta_dir`) overrides used
+for quantification. With the Spearfish mapper the check accepts the managed
+FASTA when a prebuilt `.sfi` is absent.
+
 ## Limit Scope
 
 Limit run-based checks:

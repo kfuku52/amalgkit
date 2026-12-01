@@ -46,6 +46,7 @@ from amalgkit.metadata_utils import (
     get_sra_stat,
     is_private_fastq_scientific_name_placeholder,
     load_metadata,
+    metadata_species_token_map,
 )
 from amalgkit.output_utils import atomic_output_path
 from amalgkit.output_contracts import validate_quant_output_files
@@ -59,7 +60,7 @@ from amalgkit.parallel_utils import (
 )
 from amalgkit.runtime_utils import (
     normalize_species_token,
-    resolve_species_token,
+    resolve_species_token as resolve_species_token,
     safe_join_existing_input_component,
     safe_join_component,
     validate_safe_path_component,
@@ -369,7 +370,7 @@ def _metadata_with_quant_input_sra_stats(metadata, sra_id, output_dir_getfastq):
     return quant_metadata
 
 
-def _metadata_with_quant_input_sra_stats_for_tasks(args, metadata, tasks):
+def metadata_with_quant_input_sra_stats_for_tasks(args, metadata, tasks):
     quant_metadata = metadata
     getfastq_root = os.path.join(args.out_dir, 'getfastq')
     for sra_id, _sci_name in tasks:
@@ -1071,7 +1072,10 @@ def _normalize_species_stem_from_entry(entry_name, suffixes, trailing_suffixes=(
         if stem_lower.endswith(trailing_suffix_lower):
             stem = stem[:-len(trailing_suffix_lower)]
             break
-    return _normalize_species_identifier(stem)
+    try:
+        return _normalize_species_identifier(stem)
+    except ValueError:
+        return ''  # An unrelated filename cannot match a valid species token.
 
 
 def _find_species_prefixed_files(
@@ -1188,32 +1192,32 @@ def _commit_index_with_ready_marker(
     marker_path = _index_ready_marker_path(index_path)
     _validate_index_commit_target(index_path, 'index output')
     _validate_index_commit_target(marker_path, 'index ready marker')
-    backup_dir = os.path.dirname(temporary_index_path)
-    index_backup = os.path.join(backup_dir, '.previous_index')
-    marker_backup = os.path.join(backup_dir, '.previous_index_ready_marker')
-    had_index = os.path.lexists(index_path)
-    had_marker = os.path.lexists(marker_path)
-    index_committed = False
-    marker_committed = False
+    # The caller removes its build directory even on failure. Keep prior
+    # outputs outside it until both replacements or their rollback succeed.
+    recovery_dir = tempfile.mkdtemp(prefix='.amalgkit_index_backup_', dir=os.path.dirname(os.path.abspath(index_path)))
+    files = [(temporary_index_path, index_path, os.path.lexists(index_path)),
+             (temporary_marker_path, marker_path, os.path.lexists(marker_path))]
     try:
-        if had_index:
-            os.replace(index_path, index_backup)
-        if had_marker:
-            os.replace(marker_path, marker_backup)
-        os.replace(temporary_index_path, index_path)
-        index_committed = True
-        os.replace(temporary_marker_path, marker_path)
-        marker_committed = True
-    except Exception:
-        if marker_committed and os.path.lexists(marker_path):
-            os.remove(marker_path)
-        if index_committed and os.path.lexists(index_path):
-            os.remove(index_path)
-        if had_index and os.path.lexists(index_backup):
-            os.replace(index_backup, index_path)
-        if had_marker and os.path.lexists(marker_backup):
-            os.replace(marker_backup, marker_path)
+        for source, target, had_original in files:
+            if had_original:
+                os.replace(target, os.path.join(recovery_dir, os.path.basename(target)))
+            os.replace(source, target)
+    except BaseException as exc:
+        for source, target, had_original in reversed(files):
+            backup = os.path.join(recovery_dir, os.path.basename(target))
+            try:
+                if os.path.lexists(backup):
+                    os.replace(backup, target)
+                elif not had_original and not os.path.lexists(source) and os.path.lexists(target):
+                    os.remove(target)
+            except BaseException as rollback_exc:
+                exc.add_note(f'Index rollback failed for {target}: {rollback_exc}')
+        if os.listdir(recovery_dir):
+            exc.add_note(f'Previous index files preserved for recovery at: {recovery_dir}')
+        else:
+            os.rmdir(recovery_dir)
         raise
+    shutil.rmtree(recovery_dir)
 
 
 def _is_ready_index_file(
@@ -1252,7 +1256,7 @@ def _is_ready_index_file(
             ):
                 return False
         return True
-    except (OSError, TypeError, ValueError, json.JSONDecodeError):
+    except (OSError, TypeError, ValueError, OverflowError):
         return False
 
 
@@ -1678,39 +1682,21 @@ def _resolve_quant_species_identifier_values(metadata, tasks):
     return species_identifier_values_by_run
 
 
-def _build_quant_species_token_by_run(metadata):
-    species_names = metadata.df['scientific_name'].fillna('').astype(str).str.strip()
-    if 'species_token' in metadata.df.columns:
-        explicit_tokens = metadata.df['species_token'].fillna('').astype(str).str.strip()
-    else:
-        explicit_tokens = pandas.Series('', index=metadata.df.index)
+def quant_index_species_tokens(metadata):
+    token_by_species = metadata_species_token_map(metadata.df, context='quant index')
+    # Index filenames normalize explicit tokens too, so compare their actual stems.
     validate_unique_species_tokens(
-        list(zip(species_names.tolist(), explicit_tokens.tolist())),
+        ((species, _normalize_species_identifier(token)) for species, token in token_by_species.items()),
         context='quant index',
     )
-    token_by_species = {}
-    token_by_run = {}
-    for run_id, species_name, explicit_token in zip(
-        metadata.df['run'].fillna('').astype(str).str.strip().tolist(),
-        species_names.tolist(),
-        explicit_tokens.tolist(),
-    ):
-        if species_name == '':
-            continue
-        token = resolve_species_token(species_name, explicit_token, label='species_token')
-        previous_token = token_by_species.get(species_name)
-        if previous_token is not None and previous_token != token:
-            raise ValueError(
-                'Scientific name has conflicting species_token values: {} ({}, {})'.format(
-                    species_name,
-                    previous_token,
-                    token,
-                )
-            )
-        token_by_species[species_name] = token
-        if run_id != '':
-            token_by_run[run_id] = token
-    return token_by_run
+    return token_by_species
+
+
+def _build_quant_species_token_by_run(metadata):
+    token_by_species = quant_index_species_tokens(metadata)
+    runs = metadata.df['run'].fillna('').astype(str).str.strip()
+    names = metadata.df['scientific_name'].fillna('').astype(str).str.strip()
+    return {run: token_by_species[name] for run, name in zip(runs, names) if run and name}
 
 
 def _resolve_index_suffix(backend):
@@ -1740,6 +1726,10 @@ def _build_index_cache_key(backend, sci_name, oarfish_seq_tech=None, alias_names
     return (backend, normalized_sci_name, str(oarfish_seq_tech))
 
 
+class AmbiguousQuantReferenceError(ValueError):
+    """Multiple references match the same quant target."""
+
+
 def _find_single_index_file(
     index_dir,
     sci_name,
@@ -1749,6 +1739,7 @@ def _find_single_index_file(
     alias_names=None,
     require_ready_marker=False,
     fasta_path=None,
+    verbose=True,
 ):
     _ = alias_names
     backend_label = {'kallisto': 'Kallisto', 'spearfish': 'Spearfish'}.get(backend, 'oarfish')
@@ -1773,14 +1764,15 @@ def _find_single_index_file(
             )
         ]
         if len(index_files) > 1:
-            raise ValueError(
+            raise AmbiguousQuantReferenceError(
                 'Found multiple {} index files for species. Please make sure there is only one index file for this species.'.format(
                     backend_label
                 )
             )
         if len(index_files) == 1:
             index_file = index_files[0]
-            print('{} index file found: {}'.format(backend_label, index_file), flush=True)
+            if verbose:
+                print('{} index file found: {}'.format(backend_label, index_file), flush=True)
             return index_file
     return None
 
@@ -1818,7 +1810,7 @@ def _find_single_fasta_match(args, sci_name, runtime_context=None, alias_names=N
     if len(fasta_files) > 1:
         txt = 'Found multiple reference fasta files for this species: {}\n'
         txt += 'Please make sure there is only one index file for this species.\n{}'
-        raise ValueError(txt.format(sci_name, ', '.join(fasta_files)))
+        raise AmbiguousQuantReferenceError(txt.format(sci_name, ', '.join(fasta_files)))
     if len(fasta_files) == 0:
         txt = 'Could not find reference fasta file for this species: {}\n'.format(sci_name)
         txt += 'Expected a filename stem matching scientific_name in {}: for example {}.fa.gz. '.format(
@@ -1965,71 +1957,50 @@ def _build_oarfish_index(args, index_path, fasta_file, sci_name, seq_tech):
         )
 
 
+def find_existing_quant_reference(args, sci_name, backend, seq_tech=None, runtime_context=None, verbose=True):
+    """Resolve an existing reference without building an index or acquiring a lock."""
+    spearfish = backend == 'oarfish' and _oarfish_uses_spearfish(args)
+    index_dir = _index_dir_path(args)
+    path = _find_single_index_file(
+        index_dir, sci_name, entries=_resolve_prefetched_index_entries(index_dir, runtime_context),
+        backend='spearfish' if spearfish else backend, oarfish_seq_tech=seq_tech, verbose=verbose,
+    )
+    if path is None and spearfish:
+        return _resolve_single_fasta_file(args, sci_name, runtime_context=runtime_context)
+    return path
+
+
 def get_index(args, sci_name, runtime_context=None, backend=None, oarfish_seq_tech=None, alias_names=None):
     _ = alias_names
     backend = str(backend if backend is not None else getattr(args, 'quant_backend', 'kallisto')).strip().lower()
     if backend == 'auto':
         backend = 'kallisto'
     if backend == 'oarfish' and _oarfish_uses_spearfish(args):
-        index_dir = _index_dir_path(args)
-        index = _find_single_index_file(
-            index_dir=index_dir, sci_name=sci_name, backend='spearfish',
-            entries=_resolve_prefetched_index_entries(index_dir, runtime_context=runtime_context),
-        )
-        if index is not None:
-            return index
-        # With no supplied index, Oarfish builds one in memory from the FASTA.
-        return _resolve_single_fasta_file(args, sci_name, runtime_context=runtime_context)
+        return find_existing_quant_reference(args, sci_name, backend, oarfish_seq_tech, runtime_context)
     lock_poll_seconds, lock_timeout_seconds = _resolve_index_lock_options(args)
     index_dir = _resolve_index_dir(args)
+    if not args.build_index:
+        index = find_existing_quant_reference(args, sci_name, backend, oarfish_seq_tech, runtime_context)
+        if index is None:
+            raise FileNotFoundError(f'Could not find index file for {sci_name} in {index_dir}. Try --fasta_dir PATH and --build_index yes.')
+        return index
     build_sci_name = sci_name
     index_stem = _build_index_stem(build_sci_name, backend=backend, oarfish_seq_tech=oarfish_seq_tech)
     index_suffix = _resolve_index_suffix(backend)
     index_path = os.path.join(index_dir, index_stem + index_suffix)
     lock_path = os.path.join(index_dir, '.{}.lock'.format(os.path.basename(index_path)))
     prefetched_index_lookup_entries = _resolve_prefetched_index_entries(index_dir, runtime_context=runtime_context)
-    use_prefetched_index = prefetched_index_lookup_entries is not None
-    matched_prefix = None
-    fasta_file = None
-    if args.build_index:
-        try:
-            matched_prefix, fasta_file = _find_single_fasta_match(
-                args,
-                sci_name,
-                runtime_context=runtime_context,
-            )
-        except FileNotFoundError:
-            # A concurrent builder may still publish a complete shared index.
-            # Re-raise below only if no ready index appears after locking.
-            matched_prefix = None
-            fasta_file = None
-
-    if use_prefetched_index:
-        index = _find_single_index_file(
-            index_dir=index_dir,
-            sci_name=sci_name,
-            entries=prefetched_index_lookup_entries,
-            backend=backend,
-            oarfish_seq_tech=oarfish_seq_tech,
-            require_ready_marker=bool(args.build_index),
-            fasta_path=fasta_file,
-        )
-    else:
-        index = _find_single_index_file(
-            index_dir=index_dir,
-            sci_name=sci_name,
-            backend=backend,
-            oarfish_seq_tech=oarfish_seq_tech,
-            require_ready_marker=bool(args.build_index),
-            fasta_path=fasta_file,
-        )
+    try:
+        _, fasta_file = _find_single_fasta_match(args, sci_name, runtime_context=runtime_context)
+    except FileNotFoundError:
+        # A concurrent builder may still publish an index before we acquire the lock.
+        fasta_file = None
+    index = _find_single_index_file(
+        index_dir=index_dir, sci_name=sci_name, entries=prefetched_index_lookup_entries,
+        backend=backend, oarfish_seq_tech=oarfish_seq_tech, require_ready_marker=True, fasta_path=fasta_file,
+    )
     if index is not None:
         return index
-
-    if not args.build_index:
-        sys.stderr.write('No index file was found in: {}\n'.format(index_dir))
-        sys.stderr.write('Try --fasta_dir PATH and --build_index yes\n')
-        raise FileNotFoundError('Could not find index file.')
 
     with acquire_exclusive_lock(
         lock_path=lock_path,
@@ -2053,7 +2024,7 @@ def get_index(args, sci_name, runtime_context=None, backend=None, oarfish_seq_te
         print('--build_index set. Building index for {}'.format(sci_name))
         _remove_empty_regular_file(index_path)
         if fasta_file is None:
-            matched_prefix, fasta_file = _find_single_fasta_match(
+            _, fasta_file = _find_single_fasta_match(
                 args,
                 sci_name,
                 runtime_context=runtime_context,
@@ -2102,7 +2073,7 @@ def run_quant_for_sra(args, metadata, sra_id, sci_name, runtime_context=None):
     print('')
     print('Species: {}'.format(sci_name))
     print('SRA Run ID: {}'.format(sra_id))
-    quant_metadata = _metadata_with_quant_input_sra_stats_for_tasks(
+    quant_metadata = metadata_with_quant_input_sra_stats_for_tasks(
         args,
         metadata,
         [(sra_id, sci_name)],
@@ -2319,7 +2290,7 @@ def prepare_quant_runtime_context(args, tasks, metadata=None, backend_by_run=Non
     runtime_context.run_files_by_run = prefetch_getfastq_run_files(args, tasks)
     quant_metadata = metadata
     if metadata is not None:
-        quant_metadata = _metadata_with_quant_input_sra_stats_for_tasks(
+        quant_metadata = metadata_with_quant_input_sra_stats_for_tasks(
             args,
             metadata,
             tasks,
@@ -2459,7 +2430,7 @@ def quant_main(args):
     proof_path = getattr(args, 'verified_fastq_proof', None)
     if proof_path is not None:
         runtime_args._verified_fastqs = load_verified_fastq_proof(proof_path, os.path.join(out_dir, 'getfastq'))
-    quant_metadata = _metadata_with_quant_input_sra_stats_for_tasks(
+    quant_metadata = metadata_with_quant_input_sra_stats_for_tasks(
         runtime_args,
         metadata,
         tasks,

@@ -1,7 +1,7 @@
 import os
 import sys
 
-from amalgkit.cstmm_python import run_cstmm_python_multi_species, run_cstmm_python_single_species
+from amalgkit.cstmm_python import read_cstmm_metadata, run_cstmm_python_multi_species, run_cstmm_python_single_species
 from amalgkit.filter_utils import staged_output_dir
 from amalgkit.orthology_utils import (
     DEFAULT_SINGLE_COPY_THRESHOLD,
@@ -70,6 +70,7 @@ def cstmm_main(args):
     metadata_path = getattr(args, 'metadata', 'inferred')
     if metadata_path == 'inferred':
         metadata_path = os.path.join(dir_count, 'metadata.tsv')
+    indexed_metadata = read_cstmm_metadata(metadata_path) if os.path.isfile(metadata_path) else None
     count_files = get_count_files(dir_count)
     imputation_options = dict(
         scale=getattr(args, 'tmm_imputation_scale', 'library_size'),
@@ -122,6 +123,7 @@ def cstmm_main(args):
                 dir_cstmm=stage_dir,
                 species_name=species_name,
                 metadata_path=metadata_path,
+                indexed_metadata=indexed_metadata,
                 imputation_options=imputation_options,
                 reference_diagnostics=reference_diagnostics,
             )
@@ -133,6 +135,7 @@ def cstmm_main(args):
                 file_orthogroup_table=file_orthogroup_table,
                 single_copy_threshold=getattr(args, 'single_copy_threshold', DEFAULT_SINGLE_COPY_THRESHOLD),
                 metadata_path=metadata_path,
+                indexed_metadata=indexed_metadata,
                 imputation_options=imputation_options,
                 reference_diagnostics=reference_diagnostics,
             )

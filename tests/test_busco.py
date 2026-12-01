@@ -70,6 +70,18 @@ def test_normalize_busco_table_without_header_preserves_first_row(tmp_path):
     assert content.count("\n") == 3
 
 
+@pytest.mark.parametrize('header_prefix', ['', '# '])
+def test_normalize_busco_table_honors_reordered_header(tmp_path, header_prefix):
+    src = tmp_path / 'full_table.tsv'
+    src.write_text(header_prefix + 'Sequence\tStatus\tBusco id\tScore\tLength\tOrthoDB url\tDescription\n'
+                   'NA\tComplete\t0001\t10\t20\turl\tgene\n')
+    dest = tmp_path / 'normalized.tsv'
+    normalize_busco_table(str(src), str(dest))
+    assert dest.read_text().splitlines()[1] == '0001\tComplete\tNA\t10\t20\turl\tgene'
+    from amalgkit.orthology_utils import read_busco_species_table
+    assert read_busco_species_table(src)[['busco_id', 'sequence']].values.tolist() == [['0001', 'NA']]
+
+
 def test_find_full_table_single(tmp_path):
     out_dir = tmp_path / "busco_out"
     out_dir.mkdir()

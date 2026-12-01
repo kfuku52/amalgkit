@@ -456,3 +456,15 @@ def test_merge_string_shuffled_updates_preserve_missing_policies_and_inputs():
     pandas.testing.assert_frame_equal(merge_metadata_by_run(source, update), expected)
     pandas.testing.assert_frame_equal(source, source_before)
     pandas.testing.assert_frame_equal(update, update_before)
+
+
+def test_deprecated_output_helpers_remain_callable(tmp_path):
+    from amalgkit.filter_utils import copy_per_species_plots, prepare_output_dir
+
+    plots = tmp_path / 'source' / 'Species' / 'plots'
+    with pytest.warns(DeprecationWarning, match='prepare_output_dir'):
+        prepare_output_dir(plots)
+    (plots / 'plot.pdf').write_bytes(b'plot')
+    with pytest.warns(DeprecationWarning, match='copy_per_species_plots'):
+        copy_per_species_plots(tmp_path / 'source', tmp_path / 'published')
+    assert (tmp_path / 'published' / 'Species' / 'plot.pdf').read_bytes() == b'plot'

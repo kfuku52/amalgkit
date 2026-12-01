@@ -29,19 +29,6 @@ def _align_metadata_to_counts(counts_df, metadata_df):
     return align_metadata_to_counts(counts_df=counts_df, metadata_df=metadata_df)
 
 
-def _build_sample_group_design(aligned_metadata, sample_group_column='sample_group'):
-    if sample_group_column not in aligned_metadata.columns:
-        raise ValueError('Missing required metadata column: {}'.format(sample_group_column))
-    sample_groups = aligned_metadata.loc[:, sample_group_column].fillna('').astype(str).str.strip()
-    if (sample_groups == '').any():
-        raise ValueError('sample_group contains empty values.')
-    levels = sorted(sample_groups.unique().tolist())
-    design = pandas.DataFrame({'Intercept': numpy.ones((len(sample_groups),), dtype=float)}, index=aligned_metadata['run'])
-    for level in levels[1:]:
-        design['sample_group_{}'.format(level)] = sample_groups.eq(level).astype(float).to_numpy()
-    return design, sample_groups.tolist()
-
-
 def _build_ruvseq_skip_output(counts_df, method, skip_reason):
     return (
         counts_df.copy(),
