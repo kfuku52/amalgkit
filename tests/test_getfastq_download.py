@@ -1936,6 +1936,32 @@ def test_mirror_resume_preserves_only_a_proven_shared_prefix(tmp_path, monkeypat
     assert list(tmp_path.iterdir()) == [dest]
 
 
+@pytest.mark.parametrize('corrupt', [False, True])
+def test_complete_original_fastq_transfer_is_validated_before_provider_access(tmp_path, monkeypatch, corrupt):
+    payload = gzip.compress(b'@read\nACGT\n+\nIIII\n')
+    md5 = hashlib.md5(payload).hexdigest()
+    out = tmp_path / 'SRR001.fastq.gz'
+    staged = Path(f'{out}.expected-{md5}-{len(payload)}')
+    staged.write_bytes(b'x' * len(payload) if corrupt else payload)
+    sources = [{'source_name': 'ENA', 'url': 'https://ftp.sra.ebi.ac.uk/test/SRR001.fastq.gz'}]
+    transfers = []
+
+    def transfer(**kwargs):
+        p = Path(kwargs['output_path'])
+        assert not p.exists()
+        p.write_bytes(payload)
+        transfers.append(p)
+        return True
+
+    monkeypatch.setattr(getfastq, 'download_file_from_candidate_sources', transfer)
+    download_verified_original_fastq(
+        'SRR001', {'sources': sources, 'expected_bytes': len(payload), 'expected_md5': md5}, str(out), SimpleNamespace()
+    )
+    assert len(transfers) == int(corrupt)
+    assert out.read_bytes() == payload
+    assert not staged.exists()
+
+
 @pytest.mark.parametrize('same_checksum', [False, True])
 def test_retry_on_another_host_retains_partial_only_for_the_same_object(tmp_path, monkeypatch, same_checksum):
     first_url = 'https://ftp.sra.ebi.ac.uk/first/SRR001.fastq.gz'

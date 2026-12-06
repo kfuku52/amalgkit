@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import math
+import re
 import sys
 from collections.abc import Mapping
 from typing import Any
@@ -105,8 +106,22 @@ def _nominal_candidate(row: Mapping[str, Any], run: str) -> tuple[Any, Any, str,
         if positive_fragment_value(sd, f"Run {run}: nominal_sdev") is not None:
             raise ValueError(f"Run {run}: mean_insert_size cannot be combined with an unassociated nominal_sdev.")
         return insert, None, "metadata_mean_insert_size", "mean_insert_size sample attribute; measurement unverified"
-    source = _text(row.get("nominal_length_source")) or "metadata_nominal"
+    declared_source = _text(row.get("nominal_length_source"))
+    source = declared_source or "metadata_nominal"
     detail = _text(row.get("nominal_length_source_detail")) or "nominal_length/nominal_sdev; measurement unverified"
+    experiment = _text(row.get("experiment"))
+    if (
+        nominal is None
+        and alternative is None
+        and declared_source in ("", "sra_experiment")
+        and re.fullmatch(r"[DES]RX[0-9]+", experiment)
+        and re.fullmatch(r"[+-]?(?:0+(?:\.0*)?|\.0+)(?:[eE][+-]?[0-9]+)?", _text(sd))
+    ):
+        # Some archive records declare paired libraries but provide only a
+        # zero placeholder for their insert SD. The single-end reader cannot
+        # use that pair of nominal fields as a measured distribution.
+        sd = None
+        detail += f" | {experiment} reported zero nominal SD without a nominal mean"
     return mean, sd, source, detail
 
 

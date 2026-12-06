@@ -204,6 +204,10 @@ values or a claim of accurate quantification; assess sensitivity when using them
 
 Non-numeric values, infinities, zero/negative values, ranges and conflicting
 values are errors, not missing-data fallbacks. Blank metadata cells are missing.
+For an SRA experiment record with no submitted nominal mean or alternative insert
+mean, a zero nominal SD is an archive placeholder. The selected fragment-length
+policy applies to that missing pair, and explicit run-specific zero values
+remain invalid.
 SRA nominal fields describe a submitted **expected paired-library insert size**
 and its SD, not a verified run-level measurement. `mean_insert_size` remains
 separate: disagreement with `nominal_length` requires an explicit override;

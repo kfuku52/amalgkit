@@ -5,6 +5,13 @@ Releases provide generated notes only for tagged releases. Patch-only updates
 remain on the default branch and are recorded below; consult this file rather
 than the Releases page for those changes.
 
+### 0.16.117 - 2026-12-06
+
+- Validate and reuse complete staged original FASTQ downloads before contacting
+  a provider again.
+- Apply the configured single-end fragment policy to a zero nominal SD reported
+  without a mean in legacy SRA experiment metadata.
+
 ### 0.16.116 - 2026-12-02
 
 - Count nonempty gene IDs in orthogroups, trimming whitespace and ignoring

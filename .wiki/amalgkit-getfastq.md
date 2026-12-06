@@ -100,7 +100,8 @@ or processed cache remains reusable under its acquisition policy.
 Original FASTQ mirrors can share a partial file when their advertised size
 and MD5 match. Without both, partial downloads stay with the source that
 produced them. Each completed original FASTQ passes the available size and
-MD5 checks and gzip integrity validation before publication. A corrupt
+MD5 checks and gzip integrity validation before publication. A complete staged
+transfer is validated locally before contacting a provider again. A corrupt
 response can move to another eligible source. This policy does not resubmit
 scheduler jobs or skip runs.
 

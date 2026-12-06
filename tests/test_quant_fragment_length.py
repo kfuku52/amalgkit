@@ -82,6 +82,20 @@ def test_assume_fills_only_missing_values_and_warns(row, expected, assumed, caps
         resolve_fragment_distribution(args(fragment_length_policy='error'), row, 'R1', {})
 
 
+@pytest.mark.parametrize('source', ['', 'sra_experiment'])
+def test_sra_zero_placeholder_without_nominal_mean_uses_assume_policy(source):
+    row = {'experiment': 'SRX2431355', 'nominal_length_source': source, 'nominal_sdev': '0.0E0'}
+    model = resolve_fragment_distribution(args(), row, 'R1', {}, emit_warning=False)
+    assert (model['mean']['value'], model['sd']['value']) == (200, 20)
+    assert model['sd']['source'] == 'assumed'
+    assert 'reported zero nominal SD' in model['input_source_detail']
+    with pytest.raises(ValueError, match='missing fragment length'):
+        resolve_fragment_distribution(args(fragment_length_policy='error'), row, 'R1', {})
+
+    with pytest.raises(ValueError, match='finite number > 0'):
+        resolve_fragment_distribution(args(), dict(row, nominal_length='150'), 'R1', {})
+
+
 @pytest.mark.parametrize('bad', ['broken', '150; 200', '100-200', 'NaN', 'inf', '-inf', 0, -1, True])
 @pytest.mark.parametrize('field', ['nominal_length', 'nominal_sdev', 'fragment_length_mean', 'fragment_length_sd'])
 def test_invalid_metadata_is_not_treated_as_missing(bad, field):

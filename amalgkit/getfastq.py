@@ -2165,6 +2165,17 @@ def download_verified_original_fastq(sra_id, entry, output_path, args):
     def validate(path):
         validate_original_fastq_download(path, entry)
 
+    if same_file and os.path.lexists(transfer_path):
+        if _assert_regular_owned_resume_payload(transfer_path) == expected_size:
+            try:
+                validate(transfer_path)
+            except FastqDownloadIntegrityError:
+                os.unlink(transfer_path)
+            else:
+                os.replace(transfer_path, output_path)
+                print('Validated complete original FASTQ transfer payload for {}.'.format(sra_id), flush=True)
+                return
+
     check_mirrors = len(entry['sources']) > 1
     for attempt in range(2):
         try:
