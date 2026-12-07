@@ -1279,7 +1279,7 @@ class TestRenameReadsSeqkitCompression:
     def test_single_end_trinity_rename(self, tmp_path, monkeypatch):
         sra_id = 'SRR777'
         in_path = tmp_path / '{}.fastq.gz'.format(sra_id)
-        self._write_fastq_gz(str(in_path), [('@r0 comment', 'ACGT'), ('@r1 x', 'TGCA')])
+        self._write_fastq_gz(str(in_path), [('@r0 comment', 'ACGT'), ('@r1/1 x', 'TGCA')])
         sra_stat = {
             'sra_id': sra_id,
             'layout': 'single',
@@ -1301,7 +1301,8 @@ class TestRenameReadsSeqkitCompression:
             out_path = cmd[out_index + 1]
             in_path = cmd[-1]
             replacement = cmd[cmd.index('-r') + 1]
-            suffix = replacement[len('$1'):] if replacement.startswith('$1') else ''
+            pattern = re.compile(cmd[cmd.index('-p') + 1])
+            replacement = replacement.replace('$1', r'\g<1>').replace('$2', r'\g<2>')
             in_open = gzip.open if str(in_path).endswith('.gz') else open
             out_open = gzip.open if str(out_path).endswith('.gz') else open
             with in_open(in_path, 'rt') as fin, out_open(out_path, 'wt') as fout:
@@ -1312,8 +1313,8 @@ class TestRenameReadsSeqkitCompression:
                     line2 = fin.readline()
                     line3 = fin.readline()
                     line4 = fin.readline()
-                    header = line1.rstrip('\n').split()[0]
-                    fout.write(header + suffix + '\n')
+                    name = line1[1:].rstrip('\n')
+                    fout.write('@' + pattern.sub(replacement, name) + '\n')
                     fout.write(line2)
                     fout.write(line3)
                     fout.write(line4)
@@ -1325,13 +1326,14 @@ class TestRenameReadsSeqkitCompression:
         out_path = tmp_path / '{}.rename.fastq.gz'.format(sra_id)
         assert out_path.exists()
         with gzip.open(str(out_path), 'rt') as f:
-            lines = [f.readline().rstrip('\n') for _ in range(4)]
+            lines = [f.readline().rstrip('\n') for _ in range(8)]
         assert lines[0] == '@r0/1'
+        assert lines[4] == '@r1/1'
 
     def test_single_end_trinity_rename_falls_back_to_python_when_seqkit_fails(self, tmp_path, monkeypatch):
         sra_id = 'SRR779'
         in_path = tmp_path / '{}.fastq.gz'.format(sra_id)
-        self._write_fastq_gz(str(in_path), [('@r0 comment', 'ACGT'), ('@r1 x', 'TGCA')])
+        self._write_fastq_gz(str(in_path), [('@r0 comment', 'ACGT'), ('@r1/1 x', 'TGCA')])
         sra_stat = {
             'sra_id': sra_id,
             'layout': 'single',
@@ -1358,12 +1360,14 @@ class TestRenameReadsSeqkitCompression:
         assert lines[0] == '@r0/1'
         assert lines[4] == '@r1/1'
 
-    def test_paired_end_trinity_rename_uses_parallel_seqkit_workers(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize('mate_names', [('r0/1', 'r0/2'), ('r0/2', 'r0/1'), ('r0/2', 'r0/2/2')])
+    def test_paired_end_trinity_rename_uses_parallel_seqkit_workers(self, tmp_path, monkeypatch, mate_names):
+        from amalgkit.getfastq import validate_paired_fastq_record_counts
         sra_id = 'SRR778'
         in_path1 = tmp_path / '{}_1.fastq.gz'.format(sra_id)
         in_path2 = tmp_path / '{}_2.fastq.gz'.format(sra_id)
-        self._write_fastq_gz(str(in_path1), [('@r0 comment1', 'ACGT')])
-        self._write_fastq_gz(str(in_path2), [('@r0 comment2', 'TGCA')])
+        self._write_fastq_gz(str(in_path1), [('@{} comment1'.format(mate_names[0]), 'ACGT')])
+        self._write_fastq_gz(str(in_path2), [('@{} comment2'.format(mate_names[1]), 'TGCA')])
         sra_stat = {
             'sra_id': sra_id,
             'layout': 'paired',
@@ -1386,7 +1390,8 @@ class TestRenameReadsSeqkitCompression:
             out_path = cmd[out_index + 1]
             in_path = cmd[-1]
             replacement = cmd[cmd.index('-r') + 1]
-            suffix = replacement[len('$1'):] if replacement.startswith('$1') else ''
+            pattern = re.compile(cmd[cmd.index('-p') + 1])
+            replacement = replacement.replace('$1', r'\g<1>').replace('$2', r'\g<2>')
             with gzip.open(in_path, 'rt') as fin, gzip.open(out_path, 'wt') as fout:
                 while True:
                     line1 = fin.readline()
@@ -1395,8 +1400,8 @@ class TestRenameReadsSeqkitCompression:
                     line2 = fin.readline()
                     line3 = fin.readline()
                     line4 = fin.readline()
-                    header = line1.rstrip('\n').split()[0]
-                    fout.write(header + suffix + '\n')
+                    name = line1[1:].rstrip('\n')
+                    fout.write('@' + pattern.sub(replacement, name) + '\n')
                     fout.write(line2)
                     fout.write(line3)
                     fout.write(line4)
@@ -1413,8 +1418,13 @@ class TestRenameReadsSeqkitCompression:
             first_header1 = f.readline().rstrip('\n')
         with gzip.open(str(out_path2), 'rt') as f:
             first_header2 = f.readline().rstrip('\n')
-        assert first_header1 == '@r0/1'
-        assert first_header2 == '@r0/2'
+        if mate_names[0].endswith('/2'):
+            with pytest.raises(ValueError, match='mate (ID/order|field) mismatch'):
+                validate_paired_fastq_record_counts(sra_stat, str(tmp_path), '.rename.fastq.gz')
+        else:
+            assert first_header1 == '@r0/1'
+            assert first_header2 == '@r0/2'
+            assert validate_paired_fastq_record_counts(sra_stat, str(tmp_path), '.rename.fastq.gz') == (1, 1)
         assert sorted(observed_threads) == ['1', '1']
 
 

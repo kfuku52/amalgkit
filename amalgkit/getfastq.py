@@ -2786,12 +2786,16 @@ def run_seqkit_replace_command(input_path, output_path, suffix, args, command_la
     if seqkit_threads is None:
         seqkit_threads = resolve_seqkit_threads(args)
     seqkit_threads = normalize_seqkit_threads(seqkit_threads)
+    # Match either the expected suffix or a read ID without a mate suffix.
+    # Leave an opposite suffix visible to the paired FASTQ validator.
+    unsuffixed = r'[12]|\S*(?:[^\s12]|[^/\s][12])'
+    pattern = rf'^(?:(\S+){re.escape(str(suffix))}|({unsuffixed}))(?:\s.*)?$'
     command = [
         seqkit_exe, 'replace',
         '-j', str(seqkit_threads),
         '-w', '0',
-        '-p', r'^(\S+).*',
-        '-r', '$1' + str(suffix),
+        '-p', pattern,
+        '-r', '$1$2' + str(suffix),
         '-o', output_path,
         input_path,
     ]
@@ -2836,7 +2840,9 @@ def rewrite_fastq_headers_python(input_path, output_path, suffix):
                 if not line3.startswith(b'+'):
                     raise ValueError('Malformed FASTQ separator: {}'.format(input_path))
                 read_name = line1[1:].strip().split()[0]
-                fout.write(b'@' + read_name + suffix_bytes + b'\n')
+                if not read_name.endswith((b'/1', b'/2')):
+                    read_name += suffix_bytes
+                fout.write(b'@' + read_name + b'\n')
                 fout.write(line2)
                 fout.write(line3)
                 fout.write(line4)

@@ -5,6 +5,11 @@ Releases provide generated notes only for tagged releases. Patch-only updates
 remain on the default branch and are recorded below; consult this file rather
 than the Releases page for those changes.
 
+### 0.16.118 - 2026-12-08
+
+- Preserve an existing matching `/1` or `/2` suffix during Trinity read-header
+  rewriting so correctly paired archive reads pass mate validation.
+
 ### 0.16.117 - 2026-12-06
 
 - Validate and reuse complete staged original FASTQ downloads before contacting
