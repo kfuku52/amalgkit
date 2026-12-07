@@ -1522,3 +1522,81 @@ def test_single_private_input_ignores_unused_read2(tmp_path, monkeypatch, read2_
         assert handle.read().splitlines()[1] == 'AAAA'
     assert metadata.df.loc[0, 'bp_written'] == 4
     assert read1.exists() and read2.exists()
+
+
+@pytest.mark.parametrize('change', [None, 'options', 'filtered_file', 'partial_final'])
+def test_verified_gsa_fastp_checkpoint_survives_finalization_failure(tmp_path, monkeypatch, change):
+    from amalgkit import getfastq
+    from amalgkit.main import build_main_parser
+
+    run = 'CRR1746803'
+    args = build_main_parser().parse_args([
+        'getfastq', '--out_dir', str(tmp_path), '--fastp', 'yes', '--read_name', 'trinity', '--remove_tmp', 'yes',
+    ])
+    directory = tmp_path / 'getfastq' / run
+    directory.mkdir(parents=True)
+    g = dict(num_bp_per_sra=1_000_000_000, max_bp=1_000_000_000, total_sra_bp=8, start_time=0)
+    metadata = Metadata.from_DataFrame(pandas.DataFrame([{
+        'run': run, 'total_spots': 1, 'total_bases': 8, 'spot_length': 8, 'lib_layout': 'paired',
+        'private_file': 'no', 'scientific_name': 'Alcea rosea', 'data_source': 'GSA',
+        'gsa_input_fingerprint': 'f' * 64, 'read_count_status': 'measured',
+        'gsa_fastq_files': '["mate1.fastq.gz","mate2.fastq.gz"]',
+    }]))
+    metadata = getfastq.initialize_columns(metadata, g)
+    events = []
+
+    def extract(_args, _row, dest, _start, _end, return_stats):
+        events.append('extract')
+        for i in (1, 2):
+            (directory / f'{run}_{i}.fastq.gz').write_bytes(gzip.compress(f'@record/{i}\nACGT\n+\nIIII\n'.encode()))
+        return {'num_written': 1, 'bp_written': 8, 'bp_dumped': 8}
+
+    def trim(sra_stat, _args, dest, table, file_state, return_file_state):
+        events.append('fastp')
+        for i in (1, 2):
+            source = directory / f'{run}_{i}.fastq.gz'
+            output = directory / f'{run}_{i}.fastp.fastq.gz'
+            output.write_bytes(source.read_bytes())
+            file_state.add(output.name)
+        table.df.at[0, 'num_fastp_out'] = 2
+        table.df.at[0, 'bp_fastp_out'] = 8
+        table.df.at[0, 'fastp_duplication_rate'] = 42.5
+        getfastq.set_current_intermediate_extension(sra_stat, '.fastp.fastq.gz')
+        return table, file_state
+
+    def rewrite(input_path, output_path, suffix, **_kwargs):
+        getfastq.rewrite_fastq_headers_python(input_path, output_path, suffix)
+
+    finalize = getfastq.rename_fastq
+
+    def fail_once(*args, **kwargs):
+        events.append('finalize')
+        if events.count('finalize') == 1:
+            raise ValueError('transient finalization failure')
+        return finalize(*args, **kwargs)
+
+    monkeypatch.setattr(getfastq, 'extract_gsa_run', extract)
+    monkeypatch.setattr(getfastq, 'run_fastp', trim)
+    monkeypatch.setattr(getfastq, 'run_seqkit_replace_command', rewrite)
+    monkeypatch.setattr(getfastq, 'rename_fastq', fail_once)
+    with pytest.raises(ValueError, match='transient finalization failure'):
+        getfastq.process_getfastq_run(args, 0, run, metadata.df.copy(), g)
+    checkpoint = directory / 'getfastq_gsa_fastp_checkpoint.json'
+    assert checkpoint.is_file()
+    assert (directory / f'{run}_1.fastp.fastq.gz').is_file()
+    if change == 'options':
+        args.min_read_length += 1
+    elif change == 'filtered_file':
+        (directory / f'{run}_1.fastp.fastq.gz').write_bytes(b'changed content')
+    elif change == 'partial_final':
+        (directory / f'{run}_1.amalgkit.fastq.gz').write_bytes(b'partial final publication')
+    result = getfastq.process_getfastq_run(args, 0, run, metadata.df.copy(), g)
+    assert result['row']['bp_amalgkit'] == 8
+    assert result['row']['fastp_duplication_rate'] == 42.5
+    assert events.count('fastp') == events.count('extract') == (2 if change in ('options', 'filtered_file') else 1)
+    assert (directory / 'getfastq_run_state.json').is_file()
+    assert not checkpoint.exists()
+    assert not list(directory.glob('*.fastp.fastq.gz'))
+    for i in (1, 2):
+        with gzip.open(directory / f'{run}_{i}.amalgkit.fastq.gz', 'rt') as f:
+            assert f.readline().strip() == f'@record/{i}'

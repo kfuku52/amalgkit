@@ -6073,7 +6073,7 @@ def run_mmseqs_contam_filter(
         return_file_state=return_file_state,
     )
 
-def rename_reads(sra_stat, args, output_dir, files=None, file_state=None, return_file_state=False):
+def rename_reads(sra_stat, args, output_dir, files=None, file_state=None, return_file_state=False, *, keep_input=False):
     run_file_state = _resolve_run_file_state(work_dir=output_dir, files=files, file_state=file_state)
     inext = get_or_detect_intermediate_extension(sra_stat, work_dir=output_dir, file_state=run_file_state)
     outext = '.rename.fastq.gz'
@@ -6161,7 +6161,7 @@ def rename_reads(sra_stat, args, output_dir, files=None, file_state=None, return
                     )
             run_file_state.add(sra_stat['sra_id'] + '_1' + outext)
             run_file_state.add(sra_stat['sra_id'] + '_2' + outext)
-    if args.remove_tmp:
+    if args.remove_tmp and not keep_input:
         remove_intermediate_files(sra_stat, ext=inext, work_dir=output_dir)
         if sra_stat['layout'] == 'single':
             run_file_state.discard(sra_stat['sra_id'] + inext)
@@ -6780,6 +6780,8 @@ def discard_getfastq_run_resume_data(sra_stat, reason):
         entry_path = os.path.join(run_dir, entry_name)
         if entry_name.endswith('.sra'):
             continue
+        if sra_stat.get('_gsa_fastp_checkpoint_stats') is not None and entry_name.endswith(_FASTP_OUTPUT_EXT):
+            continue
         if os.path.isdir(entry_path) and (not os.path.islink(entry_path)):
             shutil.rmtree(entry_path)
         elif os.path.lexists(entry_path):
@@ -7179,6 +7181,80 @@ def finish_random_extraction(args, sra_stat, metadata, g, start, empty=False):
     return metadata
 
 
+_GSA_FASTP_CHECKPOINT = 'getfastq_gsa_fastp_checkpoint.json'
+_FASTP_OUTPUT_EXT = '.fastp.fastq.gz'
+
+
+def _gsa_fastp_checkpoint_path(sra_stat):
+    return os.path.join(sra_stat['getfastq_sra_dir'], _GSA_FASTP_CHECKPOINT)
+
+
+def _gsa_fastp_checkpoint_eligible(args, row):
+    return (
+        is_gsa_row(row)
+        and not is_private_file_value(row.get('private_file', ''))
+        and bool(re.fullmatch('[0-9a-f]{64}', str(row.get('gsa_input_fingerprint', ''))))
+        and getattr(args, 'read_name', '') == 'trinity'
+        and not bool(getattr(args, 'treat_identical_paired_as_single', False))
+        and not sampling.random_sampling(args, row)
+        and get_filter_execution_order(args) == ['fastp']
+    )
+
+
+def _gsa_fastp_files(sra_stat):
+    names = [name.removesuffix('.amalgkit.fastq.gz') + _FASTP_OUTPUT_EXT
+             for name, _ in _get_getfastq_output_candidates(sra_stat)]
+    snapshots = _snapshot_getfastq_outputs(sra_stat['getfastq_sra_dir'], names, allow_symlinks=False)
+    for row in snapshots:
+        # Shared filesystem clients may assign different device numbers.
+        row.pop('dev')
+        row.pop('target_dev')
+        if row['size'] <= 0:
+            raise ValueError('Empty filtered GSA FASTQ')
+    return snapshots
+
+
+def _gsa_fastp_key(args, sra_stat, g, metadata, start, end):
+    return {'run': sra_stat['sra_id'], 'layout': sra_stat['layout'],
+            'fingerprint': build_getfastq_run_fingerprint(args, sra_stat, g, metadata),
+            'range': [int(start), int(end)]}
+
+
+def _record_gsa_fastp_checkpoint(args, sra_stat, g, metadata, start, end, index):
+    payload = dict(schema_version=1, inputs=_gsa_fastp_key(args, sra_stat, g, metadata, start, end),
+                   files=_gsa_fastp_files(sra_stat), stats=_snapshot_getfastq_stats_row(metadata.df.loc[index]))
+    _atomic_write_json(payload, _gsa_fastp_checkpoint_path(sra_stat))
+
+
+def _read_gsa_fastp_checkpoint(args, sra_stat, g, metadata):
+    path = _gsa_fastp_checkpoint_path(sra_stat)
+    if not os.path.isfile(path):
+        return None
+    try:
+        start, end = get_range(sra_stat, 10000, g['total_sra_bp'], g['max_bp'])
+        with open(path, encoding='utf-8') as source:
+            doc = json.load(source)
+        if doc['schema_version'] != 1 or doc['inputs'] != _gsa_fastp_key(args, sra_stat, g, metadata, start, end):
+            raise ValueError('fastp checkpoint inputs changed')
+        if doc['files'] != _gsa_fastp_files(sra_stat):
+            raise ValueError('filtered GSA FASTQ files changed')
+        stats = doc['stats']
+        if any(key not in stats for key in GETFASTQ_RESUME_STATS_COLUMNS) or int(stats['bp_fastp_out']) <= 0:
+            raise ValueError('filtered GSA FASTQ statistics are incomplete')
+        return stats
+    except (OSError, TypeError, ValueError, KeyError) as error:
+        print(f"Ignoring unusable fastp checkpoint for {sra_stat['sra_id']}: {error}", flush=True)
+        return None
+
+
+def _discard_gsa_fastp_checkpoint(sra_stat, *, remove_fastq=False):
+    path = _gsa_fastp_checkpoint_path(sra_stat)
+    if os.path.lexists(path):
+        if remove_fastq:
+            remove_intermediate_files(sra_stat, _FASTP_OUTPUT_EXT, sra_stat['getfastq_sra_dir'])
+        os.unlink(path)
+
+
 def sequence_extraction(args, sra_stat, metadata, g, start, end, runtime_context=None):
     runtime_context = ensure_getfastq_runtime_context(runtime_context)
     sra_id = sra_stat['sra_id']
@@ -7329,13 +7405,24 @@ def sequence_extraction(args, sra_stat, metadata, g, start, end, runtime_context
                 return _stop_after_zero_output_stage(metadata, sra_stat, 'contam')
             continue
         raise ValueError('Unsupported filter name in execution order: {}'.format(filter_name))
+    keep_filtered = bool(sra_stat.get('_gsa_fastp_checkpoint_enabled'))
+    if keep_filtered:
+        _record_gsa_fastp_checkpoint(args, sra_stat, g, metadata, start, end, ind_sra)
+    return _finish_read_processing(
+        args, sra_stat, metadata, g, start, end, ind_sra, run_file_state, use_random, keep_filtered,
+    )
+
+
+def _finish_read_processing(args, sra_stat, metadata, g, start, end, ind_sra, run_file_state, use_random, keep_filtered):
     if args.read_name == 'trinity':
-        run_file_state = rename_reads(
+        keep_input = {'keep_input': True} if keep_filtered else {}
+        rename_reads(
             sra_stat,
             args,
             sra_stat['getfastq_sra_dir'],
             file_state=run_file_state,
             return_file_state=True,
+            **keep_input,
         )
     inext = get_or_detect_intermediate_extension(sra_stat, work_dir=sra_stat['getfastq_sra_dir'])
     outext = '.amalgkit.fastq.gz'
@@ -7366,7 +7453,17 @@ def sequence_extraction_1st_round(args, sra_stat, metadata, g, runtime_context=N
     prefix = 'getfastq_sampling' if use_random else 'spot'
     metadata.df.at[ind_sra, prefix + '_start_1st'] = start
     metadata.df.at[ind_sra, prefix + '_end_1st'] = end
-    metadata = sequence_extraction(args, sra_stat, metadata, g, start, end, runtime_context=runtime_context)
+    pending = sra_stat.pop('_gsa_fastp_checkpoint_stats', None)
+    if pending is None:
+        metadata = sequence_extraction(args, sra_stat, metadata, g, start, end, runtime_context=runtime_context)
+    else:
+        restore_getfastq_stats(metadata, sra_stat, pandas.Series(pending))
+        set_current_intermediate_extension(sra_stat, _FASTP_OUTPUT_EXT)
+        run_file_state = RunFileState(work_dir=sra_stat['getfastq_sra_dir'])
+        print(f"Resuming {sra_stat['sra_id']} after fastp", flush=True)
+        metadata = _finish_read_processing(
+            args, sra_stat, metadata, g, start, end, ind_sra, run_file_state, False, True,
+        )
     txt = 'Time elapsed for 1st-round sequence extraction: {}, {:,.1f} sec'
     print(txt.format(sra_stat['sra_id'], int(time.time() - g['start_time'])))
     print('\n--- getfastq 1st-round sequence generation report ---')
@@ -7806,6 +7903,10 @@ def _process_getfastq_run_locked(
     sra_stat['getfastq_sra_dir'] = get_getfastq_run_dir(args, sra_id)
     sampling.validate_private_sources(args, run_metadata.df.iloc[0], sra_stat['getfastq_sra_dir'])
     run_dir_files = list_run_dir_files(sra_stat['getfastq_sra_dir'])
+    if _gsa_fastp_checkpoint_eligible(args, run_metadata.df.iloc[0]):
+        sra_stat['_gsa_fastp_checkpoint_enabled'] = True
+        if not args.redo:
+            sra_stat['_gsa_fastp_checkpoint_stats'] = _read_gsa_fastp_checkpoint(args, sra_stat, g, run_metadata)
     if args.redo:
         has_resume_artifacts = bool(run_dir_files) or any(
             os.path.lexists(os.path.join(sra_stat['getfastq_sra_dir'], entry_name))
@@ -7819,6 +7920,7 @@ def _process_getfastq_run_locked(
         resume_result = inspect_getfastq_resume_output(args, sra_stat, g, run_metadata)
     if resume_result is not None:
         run_metadata = restore_getfastq_stats(run_metadata, sra_stat, resume_result['stats_row'])
+        _discard_gsa_fastp_checkpoint(sra_stat, remove_fastq=bool(getattr(args, 'remove_tmp', False)))
         txt = 'Validated resumable output detected. Skipping the completed phase for {} (phase={}).'
         print(txt.format(sra_id, resume_result['phase']), flush=True)
         flag_private_file = False
@@ -7833,7 +7935,9 @@ def _process_getfastq_run_locked(
             'getfastq_sra_dir': sra_stat['getfastq_sra_dir'],
             'completion_phase': resume_result['phase'],
         }
-    remove_old_intermediate_files(sra_id=sra_id, work_dir=sra_stat['getfastq_sra_dir'], files=run_dir_files)
+    if sra_stat.get('_gsa_fastp_checkpoint_stats') is None:
+        _discard_gsa_fastp_checkpoint(sra_stat)
+        remove_old_intermediate_files(sra_id=sra_id, work_dir=sra_stat['getfastq_sra_dir'], files=run_dir_files)
     print('Library layout:', sra_stat['layout'])
     print('Number of reads:', "{:,}".format(sra_stat['total_spot']))
     print('Single/Paired read length:', sra_stat['spot_length'], 'bp')
@@ -7877,6 +7981,7 @@ def _process_getfastq_run_locked(
         completion_phase,
         full_validation=False,
     )
+    _discard_gsa_fastp_checkpoint(sra_stat, remove_fastq=bool(getattr(args, 'remove_tmp', False)))
     return {
         'row_index': row_index,
         'sra_id': sra_id,

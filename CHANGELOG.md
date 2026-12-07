@@ -5,6 +5,12 @@ Releases provide generated notes only for tagged releases. Patch-only updates
 remain on the default branch and are recorded below; consult this file rather
 than the Releases page for those changes.
 
+### 0.16.119 - 2026-12-08
+
+- Reuse verified first-round GSA fastp outputs and QC metrics when Trinity
+  header rewriting or final FASTQ validation previously stopped. Changed
+  inputs, filter settings, or checkpoint files still require reprocessing.
+
 ### 0.16.118 - 2026-12-08
 
 - Preserve an existing matching `/1` or `/2` suffix during Trinity read-header
