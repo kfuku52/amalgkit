@@ -2153,3 +2153,58 @@ def test_verified_ena_switch_after_archive_exhaustion(
     assert getfastq.download_selected_original_fastqs(stat, args, 1, 1) is not None
     assert stat['original_fastq_identity']
     assert all((tmp_path / url.rsplit('/', 1)[1]).read_bytes() == payload for url, payload in data.items())
+
+
+@pytest.mark.parametrize('probe', ['present', 'empty', 'timeout', 'forbidden'])
+def test_missing_link_discovers_confirmed_aws_before_verified_ena(tmp_path, monkeypatch, probe):
+    run = 'SRR6668234'
+    url = f'https://sra-pub-run-odp.s3.amazonaws.com/sra/{run}/{run}'
+    metadata = Metadata.from_DataFrame(pandas.DataFrame([{'run': run, 'AWS_Link': ''}]))
+    args = SimpleNamespace(aws=True, ena=True, allow_read_format_fallback='auto')
+    stat = {'sra_id': run, 'layout': 'single'}
+    fastq = f'https://ftp.sra.ebi.ac.uk/vol1/fastq/{run}/{run}.fastq.gz'
+    report = {
+        'layout': 'single', 'sra_urls': [], 'fastq_urls': [fastq],
+        'fastq_integrity': {fastq: {'expected_bytes': 42, 'expected_md5': 'a' * 32}},
+    }
+    monkeypatch.setattr(getfastq, 'fetch_ena_run_file_report', lambda **_: report)
+    requests = []
+
+    def lookup(request, timeout):
+        requests.append((request.get_method(), request.full_url))
+        if probe == 'timeout':
+            raise TimeoutError
+        if probe == 'forbidden':
+            raise urllib.error.HTTPError(url, 403, 'Forbidden', {}, io.BytesIO())
+        response = io.BytesIO()
+        response.status = 200
+        response.headers = {'Content-Length': '42' if probe == 'present' else '0'}
+        return response
+
+    def download(source_candidates, output_path, **_):
+        if not source_candidates:
+            return False
+        assert source_candidates == [{'source_name': 'AWS', 'url': url}]
+        Path(output_path).write_bytes(b'NCBI.sra')
+        return True
+
+    monkeypatch.setattr(getfastq, 'build_allowed_host_opener', lambda: SimpleNamespace(open=lookup))
+    monkeypatch.setattr(getfastq, 'download_file_from_candidate_sources', download)
+    result = download_sra(metadata, stat, args, str(tmp_path))
+    assert requests == [('HEAD', url)]
+    assert stat['public_read_format'] == ('sra' if probe == 'present' else 'fastq')
+    assert result == (None if probe == 'present' else 'original-fastq')
+
+
+@pytest.mark.parametrize('run, aws, fallback, locked', [
+    ('SRR6668234', False, 'auto', False), ('SRR6668234', True, False, False),
+    ('SRR6668234', True, 'auto', True), ('ERR123456', True, 'auto', False),
+    ('SRR123?x', True, 'auto', False), ('SRR１２３', True, 'auto', False),
+])
+def test_aws_discovery_respects_run_and_policy(tmp_path, monkeypatch, run, aws, fallback, locked):
+    metadata = Metadata.from_DataFrame(pandas.DataFrame([{'run': run}]))
+    args = SimpleNamespace(aws=aws, ncbi=True, allow_read_format_fallback=fallback)
+    stat = {'sra_id': run, 'read_format_locked': locked}
+    monkeypatch.setattr(getfastq, 'build_allowed_host_opener', lambda: pytest.fail('unexpected lookup'))
+    with pytest.raises(FileNotFoundError):
+        download_sra(metadata, stat, args, str(tmp_path))

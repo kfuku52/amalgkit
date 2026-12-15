@@ -227,6 +227,13 @@ def build_ddbj_sra_download_url(run_accession, experiment_accession):
     )
 
 
+def public_aws_sra_url(run_accession):
+    run = normalize_accession_text(run_accession)
+    if not run.isascii() or not _RUN_ACCESSION_PATTERN.fullmatch(run):
+        return ''
+    return f'https://sra-pub-run-odp.s3.amazonaws.com/sra/{run}/{run}'
+
+
 def normalize_sra_download_url(source_name, source_url, run_accession='', experiment_accession=''):
     source_name = str(source_name or '').strip().upper()
     source_url = str(source_url or '').strip()
@@ -235,7 +242,7 @@ def normalize_sra_download_url(source_name, source_url, run_accession='', experi
     if source_name == 'AWS' and _RUN_ACCESSION_PATTERN.fullmatch(run_accession):
         pattern = rf's3://sra-pub-zq-\d+/{run_accession}/{run_accession}\.(?:lite|sralite|sra|zq)\.\d+'
         if re.fullmatch(pattern, source_url, flags=re.IGNORECASE):
-            return f'https://sra-pub-run-odp.s3.amazonaws.com/sra/{run_accession}/{run_accession}'
+            return public_aws_sra_url(run_accession)
     if source_name == 'ENA':
         if source_url == '':
             return ''

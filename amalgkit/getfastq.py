@@ -111,6 +111,7 @@ from amalgkit.sra_sources import (
     fetch_ena_run_file_report,
     is_allowed_download_url,
     normalize_sra_download_url,
+    public_aws_sra_url,
     read_bounded_response,
 )
 from amalgkit.sra import fetch_sra_xml as shared_fetch_sra_xml
@@ -1190,9 +1191,7 @@ def resolve_sra_download_sources(metadata, sra_stat, args, force_refresh_dynamic
         aws_link = normalize_sra_download_url(
             'AWS', _get_metadata_text_cell(metadata, ind_sra, 'AWS_Link'), run_accession=sra_id,
         )
-        if aws_link == '':
-            sys.stderr.write('AWS_Link is empty and will be skipped.\n')
-        else:
+        if aws_link:
             sra_sources['AWS'] = aws_link
     if bool(getattr(args, 'gcp', False)):
         gcp_link = _get_metadata_text_cell(metadata, ind_sra, 'GCP_Link')
@@ -2343,6 +2342,28 @@ def full_quality_sra_candidates(sources):
     return kept
 
 
+def _discover_public_srr_archive(sra_id, args):
+    # Missing links are common in older exports. Do not let a speculative
+    # URL displace verified ENA reads unless the object actually exists.
+    url = public_aws_sra_url(sra_id)
+    if not url or not sra_id.startswith('SRR'):
+        return []
+    assert_allowed_download_url(url)
+    request = urllib.request.Request(url, method='HEAD')  # noqa: S310 - fixed AWS HTTPS host, checked above
+    timeout = min(15, resolve_positive_timeout_seconds(args, 'sra_download_transfer_timeout_seconds', 15))
+    with maybe_acquire_source_download_slot(args, 'AWS'):
+        try:
+            with build_allowed_host_opener().open(request, timeout=timeout) as response:
+                if response.status == 200 and int(response.headers.get('Content-Length', '0')) > 0:
+                    print(f'Confirmed public AWS SRA archive for {sra_id} with missing AWS_Link.', flush=True)
+                    return [{'source_name': 'AWS', 'url': url}]
+        except urllib.error.HTTPError as error:
+            error.close()
+        except (OSError, ValueError, http.client.HTTPException) as error:
+            sys.stderr.write(f'AWS archive lookup failed for {sra_id} ({type(error).__name__}).\n')
+    return []
+
+
 def download_sra(metadata, sra_stat, args, work_dir, overwrite=False):
     selected = sra_stat.get('public_read_format') or getattr(args, 'read_source_format', 'auto')
     if selected == 'fastq' and not overwrite:
@@ -2386,9 +2407,11 @@ def download_sra(metadata, sra_stat, args, work_dir, overwrite=False):
             args=args,
             force_refresh_dynamic=False,
         )
-        if len(sra_sources)==0:
-            print('No source URL is available. Check whether enabled download sources are properly set.')
         source_candidates = full_quality_sra_candidates(sra_sources)
+        if safe_fallback and not source_candidates and getattr(args, 'aws', False) and 'AWS' not in sra_sources:
+            source_candidates = _discover_public_srr_archive(sra_id, args)
+        if not source_candidates:
+            print('No full-quality SRA URL is available from the enabled sources.')
         checked_sources = source_candidates
         sra_stat['attempted_sra_archive'] = bool(source_candidates) or selected == 'sra' or overwrite
         is_sra_download_completed = download_file_from_candidate_sources(
@@ -2415,7 +2438,7 @@ def download_sra(metadata, sra_stat, args, work_dir, overwrite=False):
                     force_refresh_dynamic=True,
                 )
                 refreshed_candidates = full_quality_sra_candidates(refreshed_sources)
-                if refreshed_candidates != source_candidates:
+                if refreshed_candidates and refreshed_candidates != source_candidates:
                     checked_sources = source_candidates + refreshed_candidates
                     sra_stat['attempted_sra_archive'] |= bool(refreshed_candidates)
                     print(

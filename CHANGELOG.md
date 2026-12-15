@@ -5,6 +5,12 @@ Releases provide generated notes only for tagged releases. Patch-only updates
 remain on the default branch and are recorded below; consult this file rather
 than the Releases page for those changes.
 
+### 0.16.120 - 2026-12-15
+
+- In automatic fallback mode, check AWS for a public full-quality SRR archive
+  when enabled metadata sources supply no usable SRA link. Keep verified
+  ENA FASTQ selection available when discovery finds no archive.
+
 ### 0.16.119 - 2026-12-08
 
 - Reuse verified first-round GSA fastp outputs and QC metrics when Trinity
