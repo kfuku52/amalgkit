@@ -2156,8 +2156,8 @@ def test_verified_ena_switch_after_archive_exhaustion(
 
 
 @pytest.mark.parametrize('probe', ['present', 'empty', 'timeout', 'forbidden'])
-def test_missing_link_discovers_confirmed_aws_before_verified_ena(tmp_path, monkeypatch, probe):
-    run = 'SRR6668234'
+@pytest.mark.parametrize('run', ['SRR6668234', 'ERR16782153', 'DRR123456'])
+def test_missing_link_discovers_confirmed_aws_before_verified_ena(tmp_path, monkeypatch, probe, run):
     url = f'https://sra-pub-run-odp.s3.amazonaws.com/sra/{run}/{run}'
     metadata = Metadata.from_DataFrame(pandas.DataFrame([{'run': run, 'AWS_Link': ''}]))
     args = SimpleNamespace(aws=True, ena=True, allow_read_format_fallback='auto')
@@ -2198,8 +2198,10 @@ def test_missing_link_discovers_confirmed_aws_before_verified_ena(tmp_path, monk
 
 @pytest.mark.parametrize('run, aws, fallback, locked', [
     ('SRR6668234', False, 'auto', False), ('SRR6668234', True, False, False),
-    ('SRR6668234', True, 'auto', True), ('ERR123456', True, 'auto', False),
-    ('SRR123?x', True, 'auto', False), ('SRR１２３', True, 'auto', False),
+    ('SRR6668234', True, 'auto', True), ('ERR123456', False, 'auto', False),
+    ('ERR123456', True, 'auto', True), ('DRR123456', True, False, False),
+    ('ERX123456', True, 'auto', False), ('DRR123/1', True, 'auto', False),
+    ('ſRR123', True, 'auto', False), ('SRR123?x', True, 'auto', False), ('SRR１２３', True, 'auto', False),
 ])
 def test_aws_discovery_respects_run_and_policy(tmp_path, monkeypatch, run, aws, fallback, locked):
     metadata = Metadata.from_DataFrame(pandas.DataFrame([{'run': run}]))

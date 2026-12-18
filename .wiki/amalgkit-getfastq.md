@@ -90,8 +90,9 @@ set `--allow_read_format_fallback auto` to use ENA FASTQ when no full-quality
 archive is listed or every candidate returns a definitive unavailable response.
 In this automatic fallback mode, if no full-quality archive is listed and
 AWS is enabled with an empty link, AMALGKIT first checks the public AWS
-archive for the SRR accession. Only a confirmed, nonempty object becomes
-a candidate. The same transfer failure rules apply to this candidate.
+archive for the SRR, ERR, or DRR accession. Only a confirmed, nonempty
+object becomes a candidate. The same transfer failure rules apply to this
+candidate.
 The ENA accession and layout must match the selected run, and the download must
 match the advertised file sizes and MD5 checksums. Timeouts, temporary server
 errors and read-processing failures remain errors after their usual retries.

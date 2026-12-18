@@ -5,6 +5,12 @@ Releases provide generated notes only for tagged releases. Patch-only updates
 remain on the default branch and are recorded below; consult this file rather
 than the Releases page for those changes.
 
+### 0.16.121 - 2026-12-18
+
+- Check for public AWS SRA archives for ERR and DRR runs under the same
+  automatic fallback conditions as SRR runs. If no archive is confirmed,
+  verified ENA FASTQ files remain eligible.
+
 ### 0.16.120 - 2026-12-15
 
 - In automatic fallback mode, check AWS for a public full-quality SRR archive

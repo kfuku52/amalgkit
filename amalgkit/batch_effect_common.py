@@ -325,12 +325,12 @@ def write_batch_effect_summary_tsv(
     if runs:
         design_df = pandas.DataFrame(design['design_matrix'], index=runs, columns=design['design_columns'])
         design_df.to_csv(prefix + '.batch_effect_design.tsv', sep='\t', index_label='run')
-        for field, suffix in (('factor_values', 'factors'), ('removal_basis', 'removal_basis')):
-            values = payload.get(field)
+        for payload_key, suffix in (('factor_values', 'factors'), ('removal_basis', 'removal_basis')):
+            values = payload.get(payload_key)
             if values is None:
                 values = [[] for _ in runs]
             matrix = pandas.DataFrame(values, index=runs)
-            matrix.columns = payload.get('factor_columns', []) if field == 'factor_values' else [
+            matrix.columns = payload.get('factor_columns', []) if payload_key == 'factor_values' else [
                 'removed_{}'.format(i + 1) for i in range(matrix.shape[1])]
             matrix.to_csv(prefix + '.batch_effect_{}.tsv'.format(suffix), sep='\t', index_label='run')
     return {

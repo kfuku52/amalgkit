@@ -2342,11 +2342,11 @@ def full_quality_sra_candidates(sources):
     return kept
 
 
-def _discover_public_srr_archive(sra_id, args):
+def _discover_public_sra_archive(sra_id, args):
     # Missing links are common in older exports. Do not let a speculative
     # URL displace verified ENA reads unless the object actually exists.
     url = public_aws_sra_url(sra_id)
-    if not url or not sra_id.startswith('SRR'):
+    if not url or not sra_id.isascii():
         return []
     assert_allowed_download_url(url)
     request = urllib.request.Request(url, method='HEAD')  # noqa: S310 - fixed AWS HTTPS host, checked above
@@ -2409,7 +2409,7 @@ def download_sra(metadata, sra_stat, args, work_dir, overwrite=False):
         )
         source_candidates = full_quality_sra_candidates(sra_sources)
         if safe_fallback and not source_candidates and getattr(args, 'aws', False) and 'AWS' not in sra_sources:
-            source_candidates = _discover_public_srr_archive(sra_id, args)
+            source_candidates = _discover_public_sra_archive(sra_id, args)
         if not source_candidates:
             print('No full-quality SRA URL is available from the enabled sources.')
         checked_sources = source_candidates
