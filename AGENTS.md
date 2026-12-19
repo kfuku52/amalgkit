@@ -51,11 +51,10 @@ Use the matching skill in `.agents/skills/` for the work in scope.
 
 ## Start here
 
-Read [README.md](README.md) for the pipeline and [CONTRIBUTING.md](CONTRIBUTING.md)
-for environment setup and delivery checks. Read [ARCHITECTURE.md](ARCHITECTURE.md)
-before changing command boundaries or file contracts. Use the relevant local
-`.wiki/amalgkit-<command>.md` for command behavior; `.wiki/` is the canonical
-Wiki source. No remote Wiki lookup is needed to find these instructions.
+Use [CONTRIBUTING.md](CONTRIBUTING.md) for environment and delivery, [README.md](README.md)
+for pipeline context and `.wiki/amalgkit-<command>.md` for command behavior.
+The local Wiki is canonical. For command boundaries and file contracts consult
+[ARCHITECTURE.md](ARCHITECTURE.md).
 
 The CLI enters through `amalgkit/cli_entry.py` / `amalgkit/__main__.py`, then
 `main.py` and `cli_parser.py`; handlers dispatch to command modules. Shared
@@ -78,7 +77,6 @@ check the local CLI without fetching data.
   evidence that that path works. CI adds platform/dependency lanes.
 - For CLI/example changes, use
   [.agents/skills/verify-cli-docs/SKILL.md](.agents/skills/verify-cli-docs/SKILL.md).
-  Push and performance work use the existing skills below.
 
 ## Preserve research and data contracts
 
@@ -100,7 +98,5 @@ rules, or analysis outputs to validate code. Bundled datasets and reference
 fixtures are intentional source assets, not disposable outputs. Keep local
 environments, caches, build products and benchmark output out of commits.
 
-At completion review the diff and report changed behavior, executed checks,
-static-only checks, unavailable coverage, and any remaining limitations.
-
-
+For changes to a shared boundary, verify affected consumers and distinguish
+offline checks from integration and real CLI coverage.
