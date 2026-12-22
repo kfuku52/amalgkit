@@ -5,6 +5,12 @@ Releases provide generated notes only for tagged releases. Patch-only updates
 remain on the default branch and are recorded below; consult this file rather
 than the Releases page for those changes.
 
+### 0.16.122 - 2026-12-22
+
+- Resume interrupted ENA and GSA range requests from the received prefix
+  when the response matches the requested range and any known strong ETag.
+  Final size, checksum and gzip checks still apply before publication.
+
 ### 0.16.121 - 2026-12-18
 
 - Check for public AWS SRA archives for ERR and DRR runs under the same

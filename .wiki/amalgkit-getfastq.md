@@ -201,7 +201,9 @@ phase, `getfastq/getfastq_completion.json` records the validated run set for wor
 When an ENA or GSA original FASTQ repeatedly disconnects during a resumable
 download, getfastq retries with bounded byte ranges. It can shorten a range
 after repeated transfer failures and verifies the returned coordinates and
-the strong ETag when one has been observed. It also verifies the provider's
+the strong ETag when one has been observed. After a network interruption, a
+matching partial range of at least 256 KiB can advance the private resume file.
+The next request starts at the first missing byte. It also verifies the provider's
 size and checksum when available, along with gzip integrity, before using
 the completed file. For SRA metadata with a legacy NCBI AWS bucket link
 matching the selected run, getfastq uses the current public HTTPS endpoint

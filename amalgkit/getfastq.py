@@ -1461,11 +1461,19 @@ def _download_curl_ranges(curl, url, path, header_path, total, args, deadline, e
                 else:
                     status, _ = _parse_curl_response_metadata(stdout)
                     content_range, observed_etag = _read_curl_resume_headers(header_path)
-                    if (result.returncode == 0 and status == 206
-                            and content_range == (start, end, total)
-                            and (etag is None or etag == observed_etag)
-                            and _assert_regular_owned_resume_payload(chunk_path) == length):
-                        break
+                    if (status == 206 and content_range == (start, end, total)
+                            and (etag is None or etag == observed_etag)):
+                        received = _assert_regular_owned_resume_payload(chunk_path)
+                        # A dropped connection can still yield a contiguous prefix.
+                        # Keep it private until the whole file passes integrity checks.
+                        # Ignore tiny fragments so retries cannot crawl byte by byte.
+                        partial = (result.returncode in (18, 28, 56, 92)
+                                   and 256 * 1024 <= received < length)
+                        if (result.returncode == 0 and received == length) or partial:
+                            etag = observed_etag
+                            if partial:
+                                chunk_size = min(chunk_size, max(1024**2, received))
+                            break
                 if status not in (None, 0, 206, 408, 429, 500, 502, 503, 504):
                     return False
                 if attempt < 3:

@@ -1775,6 +1775,43 @@ def test_ena_retries_bounded_ranges_after_open_ended_resume_fails(tmp_path, monk
     assert output.read_bytes() == (payload[:2] if bad_range else payload)
 
 
+@pytest.mark.parametrize('fault', [None, 'offset', 'total', 'etag', 'local_error', 'short_success'])
+def test_bounded_transfer_resumes_only_verified_response_prefixes(tmp_path, monkeypatch, fault):
+    payload = b'aa' + bytes(range(256)) * 4096
+    output = tmp_path / 'reads.fastq.gz'
+    output.write_bytes(payload[:2])
+    starts = []
+
+    def fake_run(cmd, **kwargs):
+        start, end = map(int, cmd[cmd.index('--range') + 1].split('-'))
+        starts.append(start)
+        assert cmd[cmd.index('--header') + 1] == 'If-Range: "v1"'
+        stop = min(start + 512 * 1024, end + 1)
+        Path(cmd[cmd.index('-o') + 1]).write_bytes(payload[start:stop])
+        tag = '"v2"' if fault == 'etag' else '"v1"'
+        offset = start + int(fault == 'offset')
+        total = len(payload) + int(fault == 'total')
+        Path(cmd[cmd.index('--dump-header') + 1]).write_bytes((
+            f'HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {offset}-{end}/{total}\r\n'
+            f'ETag: {tag}\r\n\r\n'
+        ).encode())
+        code = 0 if stop == end + 1 or fault == 'short_success' else (23 if fault == 'local_error' else 56)
+        return subprocess.CompletedProcess(cmd, code, stdout=b'AMALGKIT_CURL_STATUS:206\n', stderr=b'')
+
+    monkeypatch.setattr(getfastq.subprocess, 'run', fake_run)
+    monkeypatch.setattr(getfastq.time, 'sleep', lambda _: None)
+    result = getfastq._download_curl_ranges(
+        'curl', 'https://ftp.sra.ebi.ac.uk/run.fastq.gz', str(output), str(tmp_path / 'headers'),
+        len(payload), SimpleNamespace(), getfastq.time.monotonic() + 30, '"v1"',
+    )
+    if fault is None:
+        assert result and starts == [2, 2 + 512 * 1024]
+        assert output.read_bytes() == payload
+    else:
+        assert not result and set(starts) == {2}
+        assert output.read_bytes() == payload[:2]
+
+
 @pytest.mark.parametrize('changed_etag', [False, True])
 def test_gsa_retries_shorter_ranges_and_binds_etag(tmp_path, monkeypatch, changed_etag):
     payload = b'ab' + bytes(range(256)) * (3 * 4096)
