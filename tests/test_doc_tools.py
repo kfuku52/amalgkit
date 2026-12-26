@@ -186,6 +186,58 @@ def test_fenced_shell_commands_keep_original_lines(tmp_path, check_documents, op
     assert errors[1] == 'Commands.md:8: missing heading #example'
 
 
+def test_unfinished_shell_commands_report_start_lines_and_keep_checking(tmp_path, check_documents):
+    page = tmp_path / 'Commands.md'
+    page.write_text(
+        '```bash\n'
+        'amalgkit finalize \\\n'
+        '    --seed 3 \\\n'
+        '```\n'
+        '~~~sh\n'
+        'amalgkit finalize --removed_flag\n'
+        '~~~\n'
+        '[Broken](missing.md)\n'
+        '```shell\n'
+        'amalgkit --version \\')
+    errors, counts = check_documents([page])
+    assert counts == {'commands': 3, 'defaults': 0, 'links': 1}
+    assert len(errors) == 4
+    assert errors[0].startswith('Commands.md:2:')
+    assert errors[1].startswith('Commands.md:6:') and '--removed_flag' in errors[1]
+    assert errors[2].startswith('Commands.md:10:')
+    assert errors[3] == 'Commands.md:8: missing link target missing.md'
+
+
+def test_escaped_backslash_ends_command_unless_another_backslash_follows(tmp_path):
+    literal = r'amalgkit finalize --out_dir results\\'
+    text = (
+        '```sh\n'
+        f'{literal}\n'
+        'amalgkit --version\n'
+        f'{literal}\\\n'
+        '    --seed 3\n'
+        '```\n')
+    assert list(_doc_tool(tmp_path)['shell_commands'](text)) == [
+        (2, literal),
+        (3, 'amalgkit --version'),
+        (4, f'{literal} --seed 3'),
+    ]
+
+
+def test_tab_separated_shell_commands_require_the_exact_program_name(tmp_path, check_documents):
+    page = tmp_path / 'Commands.md'
+    page.write_text(
+        '~~~shell\n'
+        '  amalgkit\tfinalize --removed_flag\n'
+        'amalgkit-other\tfinalize --removed_flag\n'
+        'echo amalgkit \\\n'
+        '~~~\n')
+    errors, counts = check_documents([page])
+    assert counts == {'commands': 1, 'defaults': 0, 'links': 0}
+    assert len(errors) == 1
+    assert errors[0].startswith('Commands.md:2:') and '--removed_flag' in errors[0]
+
+
 def test_literal_backticks_do_not_hide_prose_and_unclosed_fence_runs_to_eof(tmp_path, check_documents):
     page = tmp_path / 'Guide.md'
     page.write_text(

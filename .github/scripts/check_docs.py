@@ -10,6 +10,7 @@ import io
 import re
 import shlex
 import sys
+from itertools import chain
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -43,17 +44,22 @@ def _prose(text):
 
 def shell_commands(text):
     pending = ''
-    for line_number, (language, line) in enumerate(_markdown_lines(text), 1):
-        if language not in ('bash', 'sh', 'shell'):
-            pending = ''
-            continue
-        if not pending:
-            start_line = line_number
-        continued = line.rstrip().endswith('\\')
-        pending += (line.rstrip()[:-1] if continued else line).strip() + ' '
-        if continued:
-            continue
-        if pending.lstrip().startswith('amalgkit '):
+    # Treat EOF like a closing fence, including for an unclosed code block.
+    lines = chain(_markdown_lines(text), [(None, '')])
+    for line_number, (language, line) in enumerate(lines, 1):
+        if language in ('bash', 'sh', 'shell'):
+            if not pending:
+                start_line = line_number
+            line = line.rstrip()
+            trailing_backslashes = len(line) - len(line.rstrip('\\'))
+            if trailing_backslashes % 2:
+                pending += line[:-1].strip() + ' '
+                continue
+            pending += line.strip() + ' '
+        elif pending:
+            # Restore the unfinished escape so shlex reports it at the original start line.
+            pending += '\\'
+        if pending.lstrip().startswith(('amalgkit ', 'amalgkit\t')):
             yield start_line, pending.strip()
         pending = ''
 
