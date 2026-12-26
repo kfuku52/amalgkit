@@ -171,6 +171,63 @@ class TestWriteSelectOutputs:
         assert os.path.exists(str(metadata_dir / 'pivot_qualified.tsv'))
         assert os.path.exists(str(metadata_dir / 'pivot_selected.tsv'))
 
+    @pytest.mark.parametrize('target', ['../outside/./notes', '../outside', '../outside/missing'])
+    def test_update_preserves_unrelated_symlinks(self, tmp_path, sample_metadata, target):
+        outside = tmp_path / 'outside'
+        outside.mkdir()
+        (outside / 'notes').write_bytes(b'unchanged')
+        metadata_dir = tmp_path / 'metadata'
+        metadata_dir.mkdir()
+        link = metadata_dir / 'extra'
+        link.symlink_to(target)
+        original = metadata_dir / 'metadata_original.tsv'
+        original.write_bytes(b'baseline')
+        table = metadata_dir / 'metadata.tsv'
+        table.write_bytes(b'old table')
+        qualified = metadata_dir / 'pivot_qualified.tsv'
+        selected = metadata_dir / 'pivot_selected.tsv'
+        qualified.write_bytes(b'old qualified')
+        selected.write_bytes(b'old selected')
+        sample_metadata.df.loc[0, 'is_sampled'] = 'no'
+
+        write_select_outputs(original, table, metadata_dir, sample_metadata, preserve_existing_original=True)
+
+        assert link.is_symlink()
+        assert os.readlink(link) == target
+        assert list(outside.iterdir()) == [outside / 'notes']
+        assert (outside / 'notes').read_bytes() == b'unchanged'
+        assert original.read_bytes() == b'baseline'
+        assert pandas.read_csv(table, sep='\t')['run'].tolist() == sample_metadata.df['run'].tolist()
+        assert pandas.read_csv(qualified, sep='\t', index_col=0).to_numpy().sum() == 5
+        assert pandas.read_csv(selected, sep='\t', index_col=0).to_numpy().sum() == 4
+
+    @pytest.mark.parametrize('filename', ['pivot_qualified.tsv', 'pivot_selected.tsv'])
+    @pytest.mark.parametrize('target', ['../outside.tsv', '../missing.tsv'])
+    def test_rejects_pivot_symlink_without_replacing_metadata(self, tmp_path, sample_metadata, filename, target):
+        outside = tmp_path / 'outside.tsv'
+        outside.write_bytes(b'unchanged')
+        metadata_dir = tmp_path / 'metadata'
+        metadata_dir.mkdir()
+        original = metadata_dir / 'metadata_original.tsv'
+        table = metadata_dir / 'metadata.tsv'
+        original.write_bytes(b'baseline')
+        table.write_bytes(b'old table')
+        pivot = metadata_dir / filename
+        pivot.symlink_to(target)
+        before = metadata_dir.stat()
+
+        with pytest.raises(ValueError, match='symbolic-link output file') as error:
+            write_select_outputs(original, table, metadata_dir, sample_metadata)
+
+        assert str(pivot) in str(error.value)
+        assert os.path.samestat(before, metadata_dir.stat())
+        assert set(metadata_dir.iterdir()) == {original, table, pivot}
+        assert original.read_bytes() == b'baseline'
+        assert table.read_bytes() == b'old table'
+        assert os.readlink(pivot) == target
+        assert set(tmp_path.iterdir()) == {metadata_dir, outside}
+        assert outside.read_bytes() == b'unchanged'
+
     def test_refreshes_original_from_current_input(self, tmp_path, sample_metadata):
         metadata_dir = tmp_path / 'metadata'
         metadata_dir.mkdir()

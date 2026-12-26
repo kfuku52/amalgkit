@@ -155,6 +155,11 @@ In regular inferred-metadata mode, the first run creates
 Aggregate rules deduplicate semicolon-separated values, so rerunning `select`
 does not repeatedly append the same text.
 
+When updating `metadata/`, `select` preserves unrelated symbolic links,
+including links to directories and missing targets. If `metadata.tsv`,
+`metadata_original.tsv`, `pivot_qualified.tsv`, or `pivot_selected.tsv` is a
+symbolic link, `select` stops before replacing the directory.
+
 ## Next Steps
 
 ```bash

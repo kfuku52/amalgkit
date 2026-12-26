@@ -1630,7 +1630,13 @@ def write_select_outputs(
         )
     if os.path.exists(metadata_dir) and (not os.path.isdir(metadata_dir)):
         raise NotADirectoryError('Output metadata path exists but is not a directory: {}'.format(metadata_dir))
-    for output_path in [path_metadata_original, path_metadata_table]:
+    pivot_specs = [
+        ('pivot_qualified.tsv', False),
+        ('pivot_selected.tsv', True),
+    ]
+    output_paths = [path_metadata_original, path_metadata_table]
+    output_paths.extend(os.path.join(metadata_dir, filename) for filename, _ in pivot_specs)
+    for output_path in output_paths:
         if os.path.lexists(output_path) and os.path.islink(output_path):
             raise ValueError(
                 'Refusing to replace symbolic-link output file: {}'.format(output_path)
@@ -1649,16 +1655,12 @@ def write_select_outputs(
     print('Updating metadata table at: {}'.format(path_metadata_table), flush=True)
     with staged_output_dir(metadata_dir, redo=True, prefix='amalgkit_select_stage_') as stage_dir:
         if os.path.isdir(metadata_dir):
-            shutil.copytree(metadata_dir, stage_dir, dirs_exist_ok=True)
+            shutil.copytree(metadata_dir, stage_dir, symlinks=True, dirs_exist_ok=True)
         stage_original = os.path.join(stage_dir, os.path.basename(path_metadata_original))
         stage_table = os.path.join(stage_dir, os.path.basename(path_metadata_table))
         if not preserve_original:
             atomic_write_dataframe(metadata_original_df, stage_original, sep='\t', index=False)
         atomic_write_dataframe(metadata.df, stage_table, sep='\t', index=False)
-        pivot_specs = [
-            ('pivot_qualified.tsv', False),
-            ('pivot_selected.tsv', True),
-        ]
         for filename, sampled_only in pivot_specs:
             pivot_df = metadata.pivot(n_sp_cutoff=0, qualified_only=True, sampled_only=sampled_only)
             atomic_write_dataframe(pivot_df, os.path.join(stage_dir, filename), sep='\t')
