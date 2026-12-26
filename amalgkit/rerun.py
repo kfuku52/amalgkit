@@ -505,6 +505,18 @@ def _write_transaction_manifest(backup_root, payload):
     _fsync_directory(backup_root)
 
 
+def _transaction_object_from_pairs(pairs):
+    """Reject duplicate keys in every journal object, including individual path entries."""
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError('Duplicate key in rerun transaction')
+    return obj
+
+
+def _reject_transaction_constant(value):
+    raise ValueError('Invalid JSON constant in rerun transaction: {}'.format(value))
+
+
 def _read_transaction_manifest(backup_root):
     manifest_path = _transaction_manifest_path(backup_root)
     if not os.path.isfile(manifest_path) or os.path.islink(manifest_path):
@@ -513,20 +525,34 @@ def _read_transaction_manifest(backup_root):
         )
     try:
         with open(manifest_path, 'r', encoding='utf-8') as handle:
-            payload = json.load(handle)
-    except (OSError, ValueError) as exc:
+            payload = json.load(
+                handle,
+                object_pairs_hook=_transaction_object_from_pairs,
+                parse_constant=_reject_transaction_constant,
+            )
+        _validate_transaction_manifest(payload, backup_root)
+    except (OSError, ValueError, RecursionError) as exc:
         raise RuntimeError(
             'Unreadable rerun transaction was preserved for manual recovery: {}'.format(
                 backup_root
             )
         ) from exc
-    if payload.get('schema_version') != TRANSACTION_SCHEMA_VERSION:
+    return payload
+
+
+def _validate_transaction_manifest(payload, backup_root):
+    if (
+        not isinstance(payload, dict)
+        or type(payload.get('schema_version')) is not int
+        or payload['schema_version'] != TRANSACTION_SCHEMA_VERSION
+    ):
         raise RuntimeError(
             'Unsupported rerun transaction was preserved for manual recovery: {}'.format(
                 backup_root
             )
         )
-    if payload.get('state') not in {
+    state = payload.get('state')
+    if not isinstance(state, str) or state not in {
         'prepared',
         'installing',
         'rolling_back',
@@ -535,10 +561,12 @@ def _read_transaction_manifest(backup_root):
     }:
         raise RuntimeError('Invalid rerun transaction state in: {}'.format(backup_root))
     target_root = payload.get('target_root')
-    if not isinstance(target_root, str) or target_root == '':
+    if not isinstance(target_root, str) or not os.path.isabs(target_root) or '\x00' in target_root:
         raise RuntimeError('Invalid rerun transaction target in: {}'.format(backup_root))
+    # Check filesystem encoding before rollback can rewrite the journal or remove any output.
+    os.fsencode(target_root)
     entries = payload.get('paths')
-    if not isinstance(entries, list):
+    if not isinstance(entries, list) or not entries:
         raise RuntimeError('Invalid rerun transaction path list in: {}'.format(backup_root))
     seen_paths = set()
     for entry in entries:
@@ -549,10 +577,12 @@ def _read_transaction_manifest(backup_root):
         ):
             raise RuntimeError('Invalid rerun transaction path entry in: {}'.format(backup_root))
         rel_path = validate_safe_path_component(entry['path'], label='rerun transaction path')
+        if rel_path != entry['path']:
+            raise RuntimeError('Invalid rerun transaction path entry in: {}'.format(backup_root))
+        os.fsencode(rel_path)
         if rel_path in seen_paths:
             raise RuntimeError('Duplicate rerun transaction path in: {}'.format(backup_root))
         seen_paths.add(rel_path)
-    return payload
 
 
 def _cleanup_directory_path(backup_root):

@@ -773,6 +773,67 @@ def test_commit_staged_paths_preserves_unjournaled_backup_for_manual_recovery(tm
     assert (target_root / 'summary.pdf').read_text(encoding='utf-8') == 'old'
 
 
+@pytest.mark.parametrize('field, raw_value', [
+    pytest.param('state', '"installing", "state": "committed"', id='duplicate-state'),
+    pytest.param('paths', '[{"path": "result", "had_original": true, "had_original": false}]',
+                 id='duplicate-had-original'),
+    pytest.param('paths', r'[{"path": "result", "pa\u0074h": "other", "had_original": false}]',
+                 id='duplicate-escaped-path'),
+    pytest.param('extra', '{"nested": {"key": 1, "key": 1}}', id='duplicate-nested-key'),
+    pytest.param('extra', 'NaN', id='invalid-json-constant'),
+    pytest.param(None, 'null', id='null-journal'),
+    pytest.param(None, '[]', id='array-journal'),
+    pytest.param('schema_version', 'true', id='boolean-version'),
+    pytest.param('schema_version', '1.0', id='float-version'),
+    pytest.param('state', '[]', id='array-state'),
+    pytest.param('state', '{}', id='object-state'),
+    pytest.param('target_root', '[]', id='array-target'),
+    pytest.param('target_root', r'"/bad\u0000target"', id='nul-in-target'),
+    pytest.param('target_root', '"target"', id='relative-target'),
+    pytest.param('paths', '{}', id='object-paths'),
+    pytest.param('paths', '[]', id='empty-paths'),
+    pytest.param('paths', '[[]]', id='array-entry'),
+    pytest.param('paths', '[{"path": "result", "had_original": 1}]', id='numeric-had-original'),
+    pytest.param('paths', '[{"path": "../result", "had_original": true}]', id='unsafe-path'),
+    pytest.param('paths', '[{"path": " other ", "had_original": false}]', id='padded-path'),
+    pytest.param('paths', r'[{"path": "\ud800", "had_original": false}]', id='unencodable-path'),
+])
+def test_recovery_preserves_invalid_transaction(tmp_path, field, raw_value):
+    import amalgkit.rerun as rerun_module
+
+    target = tmp_path / 'target'
+    backup = tmp_path / (rerun_module.BACKUP_TEMP_PREFIX + 'interrupted')
+    target.mkdir()
+    backup.mkdir()
+    (target / 'result').write_bytes(b'installed')
+    (target / 'other').write_bytes(b'unrelated')
+    (backup / 'result').write_bytes(b'only original')
+    journal = backup / rerun_module.TRANSACTION_MANIFEST_FILENAME
+
+    # Keep repeated keys in the input, including those inside path entries.
+    fields = {
+        'schema_version': '1',
+        'target_root': json.dumps(str(target)),
+        'state': '"installing"',
+        'paths': '[{"path": "result", "had_original": true}]',
+    }
+    if field is None:
+        text = raw_value
+    else:
+        fields[field] = raw_value
+        text = '{' + ', '.join(f'"{key}": {value}' for key, value in fields.items()) + '}'
+    original = text.encode('utf-8')
+    journal.write_bytes(original)
+
+    with pytest.raises(RuntimeError) as error:
+        rerun_module._recover_target_transactions(str(target))
+    assert str(backup) in str(error.value)
+    assert journal.read_bytes() == original
+    assert (backup / 'result').read_bytes() == b'only original'
+    assert (target / 'result').read_bytes() == b'installed'
+    assert (target / 'other').read_bytes() == b'unrelated'
+
+
 class _SimulatedCrash(BaseException):
     pass
 
