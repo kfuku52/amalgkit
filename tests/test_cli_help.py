@@ -46,6 +46,18 @@ def test_help_topic_quant_mentions_backend_specific_index_building():
     assert '.fasta.gz' in merged
 
 
+def test_help_topic_quant_works_without_site_packages():
+    out = subprocess.run(
+        [sys.executable, '-E', '-S', '-B', '-m', 'amalgkit', 'help', 'quant'],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert out.returncode == 0, out.stderr
+    assert 'usage: amalgkit quant' in out.stdout
+    assert '--quant_backend' in out.stdout
+
+
 def test_help_rejects_legacy_csca_command():
     out = run_cli('help', 'csca')
     assert out.returncode != 0
