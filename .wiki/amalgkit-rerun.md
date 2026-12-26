@@ -37,8 +37,9 @@ amalgkit rerun --out_dir ./
 ## Default Paths
 
 ```text
-Report:   out_dir/sanity/sanity_report.json
-Manifest: out_dir/sanity/rerun_manifest.json
+Report:      out_dir/sanity/sanity_report.json
+Manifest:    out_dir/sanity/rerun_manifest.json
+Runtime log: out_dir/sanity/rerun_runtime.log
 ```
 
 `--metadata report` is the default. It uses the metadata path recorded in the sanity report and is usually the safest choice.
@@ -101,7 +102,24 @@ Write to an explicit path:
 amalgkit rerun --out_dir ./ --manifest ./rerun_manifest.json
 ```
 
-Disable manifest output:
+The runtime log stays in the resolved workspace's `sanity/` directory even
+when you choose a different directory for the manifest. The JSON records
+`runtime_log_path`. Only the log contains the start time, so repeating the
+same plan produces the same JSON.
+
+Even with `--dry_run yes`, `rerun` checks both paths before writing either
+file or dispatching a check.
+
+- The manifest and log must be distinct from each other and from the selected
+  report and metadata, including through hard links. For new files, avoid
+  names that differ only in case or Unicode normalization. Neither file can
+  serve as a directory for the other.
+- Use real directories for `sanity/` and the manifest's parent. Neither
+  directory nor either output file may be a symbolic link.
+- Existing outputs must be regular files. Each is replaced atomically,
+  leaving other hard links to its old contents unchanged.
+
+Disable both the manifest and runtime log:
 
 ```bash
 amalgkit rerun --out_dir ./ --manifest none

@@ -585,6 +585,9 @@ def test_rerun_dry_run_writes_manifest_without_creating_outputs(tmp_path):
     assert manifest_path.exists()
     manifest = json.loads(manifest_path.read_text())
     assert manifest['dry_run'] is True
+    log = sanity_dir / 'rerun_runtime.log'
+    assert manifest['runtime_log_path'] == str(log)
+    assert log.read_text().startswith('amalgkit rerun started at ')
     checks = {row['check']: row for row in manifest['checks']}
     assert checks['getfastq']['target_runs'] == ['SRR002']
     assert checks['merge']['target_species'] == ['Homo sapiens', 'Mus musculus']
@@ -593,6 +596,118 @@ def test_rerun_dry_run_writes_manifest_without_creating_outputs(tmp_path):
     assert checks['busco']['selection_basis'] == 'global_issue_summary_rebuild'
     assert not (tmp_path / 'merge').exists()
     assert not (tmp_path / 'busco').exists()
+
+
+@pytest.fixture
+def planning_run(tmp_path, monkeypatch):
+    report = tmp_path / 'report.json'
+    metadata = tmp_path / 'metadata.tsv'
+    _write_metadata(metadata)
+    _write_report(report, tmp_path, metadata, [{'check': 'quant'}], [
+        {'check': 'quant', 'severity': 'error', 'target_type': 'run', 'target_id': 'SRR001'},
+    ])
+    dispatched = []
+
+    def record_dispatch(args, metadata, target_runs, dry_run):
+        dispatched.append((target_runs, dry_run))
+
+    monkeypatch.setattr('amalgkit.rerun.rerun_quant_check', record_dispatch)
+    args = _build_args(tmp_path, report=str(report), manifest=str(tmp_path / 'plan.json'), dry_run=True)
+    log = tmp_path / 'sanity' / 'rerun_runtime.log'
+    log.parent.mkdir()
+    return args, log, dispatched
+
+
+@pytest.mark.parametrize('destination', ['report.json', 'metadata.tsv', 'sanity/rerun_runtime.log', 'sanity'])
+def test_manifest_rejection_preserves_inputs_and_log(tmp_path, planning_run, destination):
+    args, log, dispatched = planning_run
+    log.write_bytes(b'previous log')
+    originals = {path: path.read_bytes() for path in (tmp_path / 'report.json', tmp_path / 'metadata.tsv', log)}
+    args.manifest = str(tmp_path / destination)
+
+    with pytest.raises((ValueError, IsADirectoryError)):
+        rerun_main(args)
+
+    assert {path: path.read_bytes() for path in originals} == originals
+    assert dispatched == []
+
+
+@pytest.mark.parametrize('destination', [
+    'café/sanity/rerun_runtime.log', 'café/sanity/RERUN_RUNTIME.LOG', 'cafe\u0301/sanity/rerun_runtime.log',
+    'café/sanity/rerun_runtime.log/plan.json', 'café/sanity',
+])
+def test_manifest_cannot_use_missing_runtime_log_path(tmp_path, planning_run, destination):
+    args, _, dispatched = planning_run
+    workspace = tmp_path / 'café'
+    args.out_dir = str(workspace)
+    args.manifest = str(tmp_path / destination)
+    with pytest.raises(ValueError, match='manifest.*runtime log'):
+        rerun_main(args)
+    assert not workspace.exists()
+    assert dispatched == []
+
+
+@pytest.mark.parametrize('component', ['sanity', 'sanity/rerun_runtime.log'])
+def test_custom_manifest_rejects_linked_runtime_path(tmp_path, planning_run, component):
+    args, log, dispatched = planning_run
+    args.dry_run = False
+    manifest = pathlib.Path(args.manifest)
+    manifest.write_bytes(b'previous plan')
+    log.write_bytes(b'keep me')
+    link = tmp_path / component
+    target = link.rename(tmp_path / 'external')
+    link.symlink_to(target)
+
+    with pytest.raises(ValueError, match='symbolic-link'):
+        rerun_main(args)
+
+    assert link.is_symlink()
+    assert log.read_bytes() == b'keep me'
+    assert manifest.read_bytes() == b'previous plan'
+    assert dispatched == []
+
+
+@pytest.mark.parametrize('source', ['report.json', 'metadata.tsv'])
+def test_runtime_log_cannot_alias_input(tmp_path, planning_run, source):
+    args, log, dispatched = planning_run
+    log.hardlink_to(tmp_path / source)
+    original = log.read_bytes()
+
+    with pytest.raises(ValueError):
+        rerun_main(args)
+
+    assert log.read_bytes() == (tmp_path / source).read_bytes() == original
+    assert not pathlib.Path(args.manifest).exists()
+    assert dispatched == []
+
+
+def test_custom_manifest_replaces_log_without_writing_through_hard_link(tmp_path, planning_run, monkeypatch):
+    args, log, dispatched = planning_run
+    other = tmp_path / 'other'
+    other.write_bytes(b'keep me')
+    log.hardlink_to(other)
+    manifest = pathlib.Path(args.manifest)
+    plans = []
+    for timestamp in ('2026-01-01T00:00:00', '2026-01-01T00:00:01'):
+        monkeypatch.setattr('amalgkit.rerun._now_iso_for_runtime_log', lambda ts=timestamp: ts)
+        rerun_main(args)
+        assert other.read_bytes() == b'keep me'
+        assert log.read_text() == f'amalgkit rerun started at {timestamp}\n'
+        plans.append(manifest.read_bytes())
+
+    assert plans[0] == plans[1]
+    assert json.loads(plans[0])['runtime_log_path'] == str(log)
+    assert dispatched == [(['SRR001'], True)] * 2
+
+
+def test_manifest_none_skips_both_planning_files(tmp_path, planning_run):
+    args, log, dispatched = planning_run
+    args.manifest = 'none'
+    target = log.parent.rename(tmp_path / 'external')
+    log.parent.symlink_to(target, target_is_directory=True)
+    rerun_main(args)
+    assert not list(target.iterdir())
+    assert dispatched == [(['SRR001'], True)]
 
 
 def test_rerun_merge_honors_redo_no_for_existing_outputs(tmp_path, monkeypatch):

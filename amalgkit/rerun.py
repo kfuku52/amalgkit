@@ -4,7 +4,9 @@ import hashlib
 import os
 import shlex
 import shutil
+import stat
 import tempfile
+import unicodedata
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -105,13 +107,6 @@ def _read_json(path):
 
 
 def _write_json(path, payload):
-    parent_dir = os.path.dirname(path)
-    if parent_dir != '':
-        os.makedirs(parent_dir, exist_ok=True)
-    if os.path.lexists(path) and os.path.islink(path):
-        raise ValueError('Refusing symbolic-link JSON output path: {}'.format(path))
-    if os.path.exists(path) and (not os.path.isfile(path)):
-        raise IsADirectoryError('JSON output path exists but is not a file: {}'.format(path))
     with atomic_output_path(path, suffix='.json') as temporary_path:
         with open(temporary_path, 'w', encoding='utf-8') as handle:
             json.dump(payload, handle, indent=2, sort_keys=True)
@@ -189,6 +184,31 @@ def _resolve_manifest_path(args, out_dir):
         os.path.realpath(manifest_parent),
         os.path.basename(manifest_path),
     )
+
+
+def _preflight_rerun_outputs(out_dir, manifest_path, report_path, metadata_path):
+    runtime_log_path = safe_join_component(
+        os.path.join(out_dir, 'sanity'), 'rerun_runtime.log', label='rerun runtime log', check_alias=False,
+    )
+    existing = {'sanity report': os.stat(report_path), 'metadata': os.stat(metadata_path)}
+    missing = []
+    for label, path in (('manifest', manifest_path), ('runtime log', runtime_log_path)):
+        try:
+            current = os.lstat(path)
+        except FileNotFoundError:
+            missing.append(unicodedata.normalize('NFC', path).casefold())
+            continue
+        if not stat.S_ISREG(current.st_mode):
+            raise IsADirectoryError(f'Rerun {label} path is not a regular file: {path}')
+        for other_label, other in existing.items():
+            if os.path.samestat(current, other):
+                raise ValueError(f'Rerun {label} conflicts with {other_label}: {path}')
+        existing[label] = current
+
+    # New paths have no file identity yet. Neither can be the other's parent.
+    if len(missing) == 2 and os.path.commonpath(missing) in missing:
+        raise ValueError(f'Rerun manifest and runtime log paths overlap: {manifest_path} and {runtime_log_path}')
+    return runtime_log_path
 
 
 def _load_metadata_from_path(metadata_path, out_dir):
@@ -999,14 +1019,11 @@ def _now_iso_for_runtime_log():
     return time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime())
 
 
-def _write_rerun_runtime_log(out_dir, started_at_iso):
+def _write_rerun_runtime_log(runtime_log_path, started_at_iso):
     """Record the non-reproducible wall-clock run time outside the compared manifest."""
-    manifest_dir = os.path.join(out_dir, 'sanity')
-    os.makedirs(manifest_dir, exist_ok=True)
-    runtime_log_path = os.path.join(manifest_dir, 'rerun_runtime.log')
-    with open(runtime_log_path, 'w', encoding='utf-8') as handle:
-        handle.write('amalgkit rerun started at {}\n'.format(started_at_iso))
-    return runtime_log_path
+    with atomic_output_path(runtime_log_path) as temporary_path:
+        with open(temporary_path, 'w', encoding='utf-8') as handle:
+            handle.write('amalgkit rerun started at {}\n'.format(started_at_iso))
 
 
 def _build_rerun_manifest(report_path, out_dir, metadata_path, requested_checks, allowed_runs, allowed_species, include_warnings, dry_run, plan):
@@ -1374,6 +1391,7 @@ def rerun_main(args):
     print('Using metadata: {}'.format(metadata_path), flush=True)
     print('Requested rerun checks: {}'.format(', '.join(requested_checks)), flush=True)
     if manifest_path is not None:
+        runtime_log_path = _preflight_rerun_outputs(out_dir, manifest_path, report_path, metadata_path)
         manifest_payload = _build_rerun_manifest(
             report_path=report_path,
             out_dir=out_dir,
@@ -1385,7 +1403,7 @@ def rerun_main(args):
             dry_run=dry_run,
             plan=plan,
         )
-        runtime_log_path = _write_rerun_runtime_log(out_dir, _now_iso_for_runtime_log())
+        _write_rerun_runtime_log(runtime_log_path, _now_iso_for_runtime_log())
         manifest_payload['runtime_log_path'] = runtime_log_path
         _write_json(manifest_path, manifest_payload)
         print('Wrote rerun manifest: {}'.format(manifest_path), flush=True)
