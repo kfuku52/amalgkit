@@ -69,11 +69,16 @@ values and finite nonnegative reference lengths, effective lengths, counts and
 TPM. Each selected run also needs valid quant run-info JSON with a mapping
 percentage from 0 to 100.
 
-If validation fails, `merge` leaves the previous merge directory in place.
+If an abundance table or run-info file fails validation, `merge` stops and
+leaves the previous merge directory in place.
 If rollback fails while replacing `merge/`, keep the directory named in
 `Previous output preserved for recovery at`. It may be the only copy of the
 previous results. Check its contents and any existing `merge/` directory
 before restoring the results or retrying.
+
+A duplicate `run` header or an implicit index in an optional
+`getfastq_stats.tsv` or `fastp_stats.tsv` file triggers a warning.
+`merge` skips that file and keeps the run's valid abundance data.
 
 For confirmed older **kallisto** outputs that have no run-info JSON, pass
 `--legacy_kallisto_run_info`. This records `backend=kallisto` and

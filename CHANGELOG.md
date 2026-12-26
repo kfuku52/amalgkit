@@ -34,6 +34,9 @@ than the Releases page for those changes.
 - Reject duplicate `run`, `scientific_name` or `species_token` headers and rows
   wider than the header in species lists, metadata TSVs and measured GSA
   snapshots. Preserve IDs such as `0001` and `NA` as text.
+- Reject implicit indexes in standard full reads of local identifier and
+  annotation TSVs. Reject duplicate headers for IDs requested by name.
+  `merge` warns and skips optional stats files that fail these checks.
 - `select` stops before writing batch outputs if `--species_tsv` is empty or
   every `scientific_name` is blank. Before processing any species, it checks
   all eight output paths for conflicts with one another, inputs and per-species
@@ -82,6 +85,8 @@ than the Releases page for those changes.
   on unexpected outputs and leaves the backups intact.
 - Reject local documentation links that lead outside the project. Block
   Wiki updates that would copy or overwrite ignored, untracked pages.
+- Check tab-separated `amalgkit` commands in shell examples and report
+  unfinished continuations at the command's first line.
 
 ### 0.16.122 - 2026-12-22
 

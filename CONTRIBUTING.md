@@ -135,6 +135,15 @@ tables, internal links and headings without HTTP requests. Historical release
 notes are exempt from current CLI/default checks. These checks do not execute
 external tools or prove the biological validity of examples.
 
+In `bash`, `sh` and `shell` fences, `check_docs.py` recognizes commands
+starting with `amalgkit` followed by a space or tab. After trimming trailing
+whitespace, it counts final backslashes. An odd count continues the command
+and an even count ends it.
+If a closing fence or end of file interrupts a continuation, the checker
+reports the error on the command's first line and keeps checking. It uses
+`shlex` and the CLI parser without executing commands or checking full shell
+syntax.
+
 After the source changes pass tests and are committed and pushed to `master`,
 update a separate Wiki checkout. Review any public-only edits before applying:
 

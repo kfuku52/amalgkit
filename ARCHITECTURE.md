@@ -86,6 +86,13 @@ GSA snapshots. It preserves lexical IDs and rejects duplicate `run`,
 `scientific_name` or `species_token` headers before pandas can rename them.
 It also rejects implicit indexes from extra fields.
 
+For standard full reads of local TSVs, `table_io.read_identifier_tsv` and
+`read_annotation_tsv` reject surplus fields that pandas would use as an
+implicit index, even sequential integers. Before pandas can rename headers,
+`read_identifier_tsv` rejects duplicates only for columns requested by name
+in `identifier_columns`. Positional requests and unrelated headers do not
+trigger this check. Literal names such as `run` and `run.1` are distinct.
+
 Merge checks one header record for duplicate required names before pandas can
 rename them. It reads the selected columns in one data pass per input and
 applies the same ID and numeric checks as the streaming validator.
