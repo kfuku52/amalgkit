@@ -1,7 +1,8 @@
 """Run with the wheel environment's Python -I, outside the source checkout."""
 
-import gzip
 import csv
+import gzip
+import os
 import subprocess
 import sys
 import tempfile
@@ -10,13 +11,52 @@ from pathlib import Path
 
 import amalgkit
 
+prefix = Path(sys.prefix).resolve()
 installed_module = Path(amalgkit.__file__).resolve()
-if not installed_module.is_relative_to(Path(sys.prefix).resolve()):
+if not installed_module.is_relative_to(prefix):
     raise RuntimeError(f'Wheel smoke test imported outside its environment: {installed_module}')
+console = prefix / ('Scripts/amalgkit.exe' if sys.platform == 'win32' else 'bin/amalgkit')
+if sys.prefix == sys.base_prefix or not console.resolve().is_relative_to(prefix):
+    raise RuntimeError(f'Expected a console script inside the wheel venv: {console}')
+
+
+def run_init(workspace):
+    # The console launcher does not inherit the parent interpreter's -I.
+    subprocess.run(  # noqa: S603 - fixed command from the wheel venv
+        [console, 'dataset', '--name', 'init', '--out_dir', workspace], cwd=workspace.parent, check=True,
+        env=dict(os.environ, PYTHONPATH='', PYTHONHOME='', PYTHONNOUSERSITE='1'),
+    )
+
+
 data = resources.files('amalgkit')
-if not data.joinpath('select_rule_sets/base/select_rules.tsv').is_file():
-    raise RuntimeError('Wheel is missing its selection rules')
+presets = {}
+for name in ('base', 'plantae', 'test', 'vertebrate'):
+    rules = data.joinpath(f'select_rule_sets/{name}/select_rules.tsv')
+    presets[name] = rules.read_bytes() if rules.is_file() else b''
+    if not presets[name].strip():
+        raise RuntimeError(f'Missing or empty wheel rule preset: {name}')
+
 with tempfile.TemporaryDirectory(prefix='amalgkit-wheel-data-') as scratch:
+    workspace = Path(scratch) / 'init'
+    run_init(workspace)
+    species = workspace / 'species.tsv'
+    default_rules = workspace / 'select_rules.tsv'
+    if species.read_text(encoding='utf-8') != 'scientific_name\tspecies_token\n':
+        raise RuntimeError('Unexpected species.tsv template')
+    if (workspace / 'organ_terms.tsv').read_text(encoding='utf-8') != 'sample_group\ttitle_terms\n':
+        raise RuntimeError('Unexpected organ_terms.tsv template')
+    if 'species.tsv' not in (workspace / 'WORKSPACE_README.md').read_text(encoding='utf-8'):
+        raise RuntimeError('Missing species.tsv instructions in WORKSPACE_README.md')
+    if default_rules.read_bytes() != presets['base']:
+        raise RuntimeError('Initialized select_rules.tsv differs from the bundled base preset')
+
+    for path in (species, default_rules):
+        path.write_bytes(b'local edit\n')
+    run_init(workspace)
+    for path in (species, default_rules):
+        if path.read_bytes() != b'local edit\n':
+            raise RuntimeError(f'Repeated init overwrote {path.name}')
+
     for args in (['--version'], ['dataset', '--list'], ['dataset', '--name', 'yeast', '--out_dir', scratch]):
         subprocess.run(  # noqa: S603 - fixed CLI commands in an isolated environment
             [sys.executable, '-I', '-m', 'amalgkit', *args], cwd=scratch, check=True,
@@ -39,4 +79,4 @@ with tempfile.TemporaryDirectory(prefix='amalgkit-wheel-data-') as scratch:
                     if row['exclusion'] == 'no' and row['is_sampled'] == 'yes'}
     if selected != {'0001': 'wild type', 'NA': 'heat stress'}:
         raise RuntimeError(f'Packaged yeast rules lost reviewed groups or lexical run IDs: {selected}')
-print(f'Wheel import, bundled dataset and yeast selection verified: {installed_module}')
+print(f'Wheel import, console init, rule presets, bundled dataset and yeast selection verified: {installed_module}')

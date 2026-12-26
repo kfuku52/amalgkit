@@ -39,6 +39,14 @@ checking that it selects the intended tests.
 | External runner, download or resume | Relevant `tests/test_getfastq*.py`, `tests/test_quant*.py`, `tests/test_gsa*.py` and runner tests; real-tool coverage below is additional and needs installed binaries |
 | Package metadata or bundled assets | `tests/test_dependency_floors.py tests/test_dataset.py`, distribution build and `twine check` from CONTRIBUTING.md; installed-wheel isolation is exercised by `.github/scripts/check_wheel.py` in CI |
 
+The offline wheel check runs outside the checkout. It checks that the `base`,
+`plantae`, `test` and `vertebrate` presets are nonempty and runs the wheel
+venv's `amalgkit dataset --name init` in a temporary workspace. It verifies
+the TSV templates, workspace guide and default `base` rules, then repeats
+`init` to confirm it preserves edits to `species.tsv` and `select_rules.tsv`
+by default. The module CLI also extracts the bundled yeast FASTA and runs
+selection on synthetic metadata.
+
 A small, network-free workflow smoke test already exists:
 
 ```bash
