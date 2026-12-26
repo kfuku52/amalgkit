@@ -41,6 +41,13 @@ plain text on stderr. When parallel tasks fail, the error summary on stderr
 includes any rollback or cleanup notes and paths to preserved backups,
 even without `--debug`.
 
+Timed commands log `command_start` and, on success, one `command_end` at
+`INFO`. This includes early exits such as `dataset --rule_set base` keeping
+an existing `select_rules.tsv`. Nonzero command exits and exceptions log
+`command_failed` at `ERROR`. Both `command_end` and `command_failed` report
+`duration_seconds` using a monotonic clock. Ctrl+C logs `command_interrupted`
+at `WARNING`.
+
 An invalid level or misplaced global option gives a usage error (exit 2).
 If the log path is a directory or the file cannot be opened for writing,
 AMALGKIT reports `ERROR: Cannot configure logging` on stderr and exits with

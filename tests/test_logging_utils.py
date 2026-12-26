@@ -190,26 +190,59 @@ def test_failed_handler_setup_closes_uninstalled_file(tmp_path, monkeypatch, iso
     assert isolated_logger.handlers == []
 
 
-def test_cli_log_file_records_command_lifecycle_without_log_level(tmp_path):
+def _run_logged_dataset(tmp_path, *arguments):
     log_path = tmp_path / "cli.jsonl"
-
     result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "amalgkit",
-            "--log_file",
-            str(log_path),
-            "dataset",
-            "--list",
-        ],
+        [sys.executable, "-m", "amalgkit", "--log_file", str(log_path), "dataset", *arguments],
         cwd=REPO_ROOT,
         check=False,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        capture_output=True,
         text=True,
     )
+    return result, [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+
+
+def test_cli_log_file_records_command_lifecycle_without_log_level(tmp_path):
+    result, records = _run_logged_dataset(tmp_path, "--list")
 
     assert result.returncode == 0, result.stderr
-    events = [json.loads(line)["event"] for line in log_path.read_text(encoding="utf-8").splitlines()]
-    assert events == ["command_start", "command_end"]
+    assert [record["event"] for record in records] == ["command_start", "command_end"]
+
+
+@pytest.mark.integration
+def test_cli_preserving_existing_rules_logs_success_without_footer(tmp_path):
+    rules = tmp_path / "select_rules.tsv"
+    rules.write_bytes(b"keep these rules\n")
+
+    result, records = _run_logged_dataset(tmp_path, "--rule_set", "base", "--out_dir", str(tmp_path))
+
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+    assert result.stdout.splitlines() == [
+        "amalgkit dataset: start",
+        f"Output select rules already exists: {rules.resolve()}",
+        '--overwrite is set to "no". Exiting.',
+    ]
+    assert rules.read_bytes() == b"keep these rules\n"
+    assert [record["event"] for record in records] == ["command_start", "command_end"]
+    assert records[-1]["level"] == "INFO"
+    assert records[-1]["command"] == "dataset"
+    assert records[-1]["duration_seconds"] >= 0
+    assert all("exception" not in record for record in records)
+
+
+@pytest.mark.integration
+def test_cli_invalid_rules_destination_logs_one_failure(tmp_path):
+    rules = tmp_path / "select_rules.tsv"
+    rules.mkdir()
+
+    result, records = _run_logged_dataset(tmp_path, "--rule_set", "base", "--out_dir", str(tmp_path))
+
+    assert result.returncode == 1
+    assert result.stdout == "amalgkit dataset: start\n"
+    assert result.stderr == f"ERROR: Select rules output path exists but is not a file: {rules.resolve()}\n"
+    assert [record["event"] for record in records] == ["command_start", "command_failed"]
+    assert records[-1]["level"] == "ERROR"
+    assert records[-1]["command"] == "dataset"
+    assert records[-1]["duration_seconds"] >= 0
+    assert "IsADirectoryError" in records[-1]["exception"]

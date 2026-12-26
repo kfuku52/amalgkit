@@ -9,6 +9,7 @@ import sys
 import time
 
 from amalgkit.__init__ import __version__
+from amalgkit.exceptions import AmalgkitExit
 from amalgkit.logging_utils import get_logger
 from amalgkit.redaction import redact_url_for_logging
 
@@ -270,35 +271,38 @@ def positive_float_or_auto(val):
 def build_timed_command_handler(command_name, module_name, function_name):
     def command(args):
         sys.stdout.write('amalgkit {}: start\n'.format(command_name))
-        start = time.time()
+        start = time.monotonic()
         logger = get_logger('command')
         logger.info(
             'command_start',
             extra={'event': 'command_start', 'command': command_name},
         )
+
+        def log_outcome(*, failed):
+            elapsed = time.monotonic() - start
+            if failed:
+                setattr(args, '_amalgkit_failure_logged', True)
+                log, event = logger.exception, 'command_failed'
+            else:
+                log, event = logger.info, 'command_end'
+            log(
+                event,
+                extra={
+                    'event': event,
+                    'command': command_name,
+                    'duration_seconds': round(elapsed, 6),
+                },
+            )
+            return elapsed
+
         try:
             module = importlib.import_module(module_name)
             getattr(module, function_name)(args)
-        except Exception:
-            setattr(args, '_amalgkit_failure_logged', True)
-            logger.exception(
-                'command_failed',
-                extra={
-                    'event': 'command_failed',
-                    'command': command_name,
-                    'duration_seconds': round(time.time() - start, 6),
-                },
-            )
+        except Exception as exc:
+            successful_exit = isinstance(exc, AmalgkitExit) and exc.exit_code == 0
+            log_outcome(failed=not successful_exit)
             raise
-        elapsed = time.time() - start
-        logger.info(
-            'command_end',
-            extra={
-                'event': 'command_end',
-                'command': command_name,
-                'duration_seconds': round(elapsed, 6),
-            },
-        )
+        elapsed = log_outcome(failed=False)
         print('Time elapsed: {:,} sec'.format(int(elapsed)))
         sys.stdout.write('amalgkit {}: end\n'.format(command_name))
 
