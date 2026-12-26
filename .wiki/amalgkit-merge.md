@@ -99,6 +99,11 @@ lengths are in bases for kallisto. Missing quant files are reported and omitted,
 so a successful merge alone does not prove that every intended run is present.
 Compare matrix columns with the intended run list and run `amalgkit sanity`.
 
+If `sanity` reports surplus fields, inspect the named matrix with a TSV reader
+that treats tabs and newlines inside quoted fields as data. Keep target and
+run IDs as text. Compare records with the header and look for a stray tab
+or an unlabelled sequential index before `target_id`.
+
 `merge/metadata.tsv` is the metadata handoff to CSTMM or downstream filters.
 Oarfish uses `length_model=none`: its effective-length entries are unit
 placeholders, and its `tpm` values have no length correction. Preserve the

@@ -19,11 +19,19 @@ than the Releases page for those changes.
 - Reject duplicate required abundance column names in `quant`, `sanity` and
   `merge`. Merge checks one header record before reading the selected data
   columns in one pass per input.
-- Reject implicit row indexes in `merge`. Check standard five-column abundance
-  TSVs for surplus fields, even at chunk boundaries in `quant` and `sanity`.
-- Reject duplicate `run` or `scientific_name` headers and rows wider than the
-  header in metadata TSVs and measured GSA snapshots. Preserve IDs such as
-  `0001` and `NA` as text.
+- Reject implicit row indexes in `merge` and count matrix readers. Detect
+  surplus fields even at chunk boundaries in standard five-column abundance
+  TSVs (`quant` and `sanity`) and merged count, effective length and TPM
+  matrices (`sanity`).
+- If closing the SQLite target ID inventory or removing its scratch directory
+  fails, report the path and keep any earlier validation error first.
+- Reject duplicate `run`, `scientific_name` or `species_token` headers and rows
+  wider than the header in species lists, metadata TSVs and measured GSA
+  snapshots. Preserve IDs such as `0001` and `NA` as text.
+- `select` stops before writing batch outputs if `--species_tsv` is empty or
+  every `scientific_name` is blank. Before processing any species, it checks
+  all eight output paths for conflicts with one another, inputs and per-species
+  files, including hard links. It rejects symlinks and non-regular destinations.
 - Check temporary entry types before `chmod` in atomic file writes and staged
   directory updates. If a symlink has replaced the temporary file or
   directory, remove the link without following it.
@@ -44,8 +52,12 @@ than the Releases page for those changes.
 - Require an exact Run ID match in `quant`, `sanity` and `merge` when input
   provenance is present. By default, `quant` refuses to replace another run's
   result even when the abundance table is missing.
-- Match multiword species names in `sanity --species`. Both `sanity` and
-  `rerun` reject unknown `--check` names even alongside `all`.
+- Match multiword names in `sanity --species`. The `--run` and `--species`
+  filters limit which runs and species `sanity` checks and counts. Outputs
+  from other eligible runs and species no longer trigger orphan warnings.
+  Workspace-wide checks still run. `orphan_output` warnings never select
+  `rerun` targets, even with `--include_warnings yes`.
+- Both `sanity` and `rerun` reject unknown `--check` names even alongside `all`.
 - Before `sanity` runs any checks, reject output paths that point to the
   metadata input, symbolic links or non-regular files. If the previous
   report is unreadable or invalid, warn and skip only the comparison.

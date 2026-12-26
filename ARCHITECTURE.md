@@ -67,9 +67,10 @@ requires the full matrix. `output_contracts.py` is the source of truth for
 cross-command schemas. Avoid adding a second validator to a producer or to
 `sanity`.
 
-Use `metadata_utils.read_metadata_tsv` for metadata tables and GSA snapshots.
-It preserves lexical IDs, rejects duplicate `run` or `scientific_name` headers
-before pandas can rename them, and rejects implicit indexes from extra fields.
+Use `metadata_utils.read_metadata_tsv` for species lists, metadata tables and
+GSA snapshots. It preserves lexical IDs and rejects duplicate `run`,
+`scientific_name` or `species_token` headers before pandas can rename them.
+It also rejects implicit indexes from extra fields.
 
 Merge checks one header record for duplicate required names before pandas can
 rename them. It reads the selected columns in one data pass per input and
@@ -102,8 +103,11 @@ must be re-quantified to establish input provenance.
 
 The streaming validator retains at most 50,000 prior IDs in Python. Larger
 inventories spill to a private SQLite file with a 2 MiB page cache, preserving
-exact cross-chunk duplicate detection. This scratch file is removed on success
-or error; enough temporary disk space is required for the ID inventory.
+exact cross-chunk duplicate detection. Allow enough temporary disk space for
+the ID inventory. The validator tries to remove the scratch directory after
+success or failure, even if SQLite fails to close. Close and removal errors
+include the scratch path. They fail an otherwise successful scan or appear
+as notes on the original error.
 
 Before `chmod`, `atomic_output_path` checks for a regular file and
 `staged_output_dir` checks for a directory. Both use `lstat` on the temporary

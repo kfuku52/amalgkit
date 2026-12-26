@@ -21,9 +21,10 @@ has changed. If the fingerprint matches, a missing, altered or malformed
 snapshot stops the command. Even with an explicit path, both commands stop
 if GSA selection is still pending for any eligible run.
 
-When editing a TSV, avoid duplicate `run` or `scientific_name` headers and
-remove extra fields, including trailing tabs that make rows wider than the
-header. Keep IDs as text so `0001`, `1` and `NA` stay distinct.
+AMALGKIT rejects duplicate `run`, `scientific_name` or `species_token` headers
+in metadata TSVs, species lists and measured GSA snapshots. Remove extra
+fields, including trailing tabs that make rows wider than the header.
+Keep IDs as text so `0001`, `1` and `NA` stay distinct.
 
 For filters and finalization, `--input_dir inferred` chooses `out_dir/cstmm`
 if present, otherwise `out_dir/merge`. When the state file is absent or invalid,
