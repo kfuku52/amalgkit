@@ -105,9 +105,33 @@ def _explicit_file_paths(args, command):
         yield name, path
 
 
+def _default_file_paths(args, command):
+    """Mirror selected workspace paths without loading command modules."""
+    if command == 'rerun' and args.report == 'inferred':
+        yield '--report', os.path.join(args.out_dir, 'sanity', 'sanity_report.json')
+    elif command == 'sanity':
+        # Only the report root collapses ".." before resolving parent links.
+        report = os.path.join(os.path.abspath(args.out_dir), 'sanity', 'sanity_report.json')
+        yield 'the previous sanity report (sanity_report.json)', report
+        if args.metadata == 'inferred':
+            yield '--metadata', os.path.join(args.out_dir, 'metadata', 'metadata.tsv')
+    elif command == 'select':
+        out_dir = os.path.realpath(args.out_dir)
+        if args.select_rules_tsv == 'inferred':
+            yield '--select_rules_tsv', os.path.join(out_dir, 'select_rules.tsv')
+        if not args.species_tsv:
+            # Regular select manages these files even when --metadata points elsewhere.
+            metadata_dir = os.path.join(out_dir, 'metadata')
+            yield 'the default --metadata table (metadata.tsv)', os.path.join(metadata_dir, 'metadata.tsv')
+            yield 'the --metadata baseline (metadata_original.tsv)', os.path.join(metadata_dir, 'metadata_original.tsv')
+            for filename in ('pivot_qualified.tsv', 'pivot_selected.tsv'):
+                yield f'the select output {filename}', os.path.join(metadata_dir, filename)
+
+
 def _check_log_file(log_file, args, command):
     log_path = os.path.realpath(os.path.expanduser(log_file))
-    for name, path in _explicit_file_paths(args, command):
+
+    def check(label, path):
         data_path = os.path.realpath(path)
         try:
             conflict = os.path.samefile(log_path, data_path)
@@ -120,7 +144,16 @@ def _check_log_file(log_file, args, command):
                 == unicodedata.normalize('NFC', data_path).casefold()
             )
         if conflict:
-            raise ValueError(f'--log_file must be different from --{name}.')
+            raise ValueError(f'--log_file must be different from {label}.')
+
+    for name, path in _explicit_file_paths(args, command):
+        check(f'--{name}', path)
+    for label, path in _default_file_paths(args, command):
+        try:
+            check(label, path)
+        except NotADirectoryError:
+            # A file in place of a workspace directory is for the command to diagnose.
+            continue
 
 
 def main(argv=None):

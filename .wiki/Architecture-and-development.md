@@ -49,7 +49,7 @@ an existing `select_rules.tsv`. Nonzero command exits and exceptions log
 at `WARNING`.
 
 An invalid level or misplaced global option gives a usage error (exit 2).
-If the log path conflicts with an explicit data file, is a directory or
+If the log path conflicts with a file listed below, is a directory or
 cannot be opened for writing, AMALGKIT reports `ERROR: Cannot configure logging`
 on stderr and exits with status 1 before the command starts. Use `--debug`
 before the command to print a full traceback on stderr for unexpected errors,
@@ -72,15 +72,29 @@ following explicitly named files for conflicts.
 | `integrate` | `--output_metadata` | — |
 | `rerun` | `--report`, `--manifest` | `inferred` for both, `none` for `--manifest` only |
 
+The check also covers these files under `--out_dir`, even if opening the
+log would create the file.
+
+- `rerun` checks `sanity/sanity_report.json` when `--report` is inferred.
+  The check does not infer a metadata path because the report can determine
+  the workspace.
+- `sanity` checks the previous `sanity/sanity_report.json` and, when
+  `--metadata` is inferred, `metadata/metadata.tsv`.
+- Both regular and batch `select` check `select_rules.tsv` when
+  `--select_rules_tsv` is inferred.
+- Without `--species_tsv`, `select` also checks four files in `metadata/`
+  even when `--metadata` points elsewhere. These are `metadata.tsv`, the
+  baseline `metadata_original.tsv`, `pivot_qualified.tsv` and `pivot_selected.tsv`.
+
 The check resolves symbolic links and detects existing hard links. If either
 path is missing, it compares resolved paths after Unicode NFC normalization
 and case folding. For example, `rerun --metadata report` uses a reference in
 the report, while `sanity --metadata report` names a file called `report`.
 
-Choose a separate log path even for inferred outputs. The check does not
-read file contents, scan directories, infer paths, follow references inside
-reports or check derived files such as manifest sidecars. It cannot detect
-path changes made after the check.
+Choose a separate log path for other inferred files and derived outputs
+such as manifest sidecars. The check does not read file contents, scan
+directories or follow references inside reports. It cannot detect path
+changes made after the check.
 
 AMALGKIT removes URL userinfo, query strings and fragments from CLI argument
 errors, JSON fields, exception chains, timeout stderr and debug tracebacks.

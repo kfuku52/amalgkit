@@ -72,6 +72,9 @@ def test_log_alias_preserves_data_and_previous_logger(tmp_path, capsys, link):
 
 @pytest.mark.parametrize('command, option, value, log', [
     ('sanity', '--metadata', 'report', 'report'),
+    ('sanity', '--metadata', 'inferred', 'METADATA/METADATA.TSV'),
+    ('rerun', '--report', 'inferred', 'sanity/sanity_report.json'),
+    ('select', '--metadata', 'metadata/metadata.tsv', 'metadata/metadata_original.tsv'),
     ('metadata', '--species_tsv', 'inferred', 'inferred'),
     ('select', '--manifest_tsv', 'none', 'none'),
     ('select', '--summary_tsv', 'café.tsv', 'CAFE\u0301.TSV'),
@@ -88,22 +91,28 @@ def test_log_collision_before_creating_paths(tmp_path, monkeypatch, capsys, comm
     assert option in captured.err
 
 
-@pytest.mark.parametrize('filename, report', [
-    ('events.jsonl', 'report.json'),
-    ('inferred', 'inferred'),
-    ('report', 'inferred'),
-    ('none', 'inferred'),
+@pytest.mark.parametrize('command, filename, options', [
+    ('rerun', 'events.jsonl', ['--report', 'report.json', '--metadata', 'report', '--manifest', 'none']),
+    ('rerun', 'inferred', ['--report', 'inferred', '--metadata', 'report', '--manifest', 'none']),
+    ('rerun', 'report', ['--report', 'inferred', '--metadata', 'report', '--manifest', 'none']),
+    ('rerun', 'none', ['--report', 'inferred', '--metadata', 'report', '--manifest', 'none']),
+    ('rerun', 'sanity/sanity_report.json', ['--report', 'other.json']),
+    ('sanity', 'metadata/metadata.tsv', ['--metadata', 'other.tsv']),
+    ('select', 'select_rules.tsv', ['--select_rules_tsv', 'other.tsv']),
+    ('select', 'select_rules.tsv', ['--species_tsv', 'species.tsv', '--select_rules_tsv', 'other.tsv']),
+    ('select', 'metadata/metadata.tsv', ['--species_tsv', 'species.tsv']),
+    ('select', 'metadata/metadata_original.tsv', ['--species_tsv', 'species.tsv']),
+    ('select', 'metadata/pivot_qualified.tsv', ['--species_tsv', 'species.tsv']),
+    ('select', 'metadata/pivot_selected.tsv', ['--species_tsv', 'species.tsv']),
 ])
-def test_rerun_allows_distinct_log_and_literal_sentinel_names(tmp_path, monkeypatch, filename, report):
+def test_allows_distinct_log_and_literal_sentinel_names(tmp_path, monkeypatch, command, filename, options):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr('amalgkit.rerun.rerun_main', lambda args: None)
+    monkeypatch.setattr(f'amalgkit.{command}.{command}_main', lambda args: None)
     log = tmp_path / filename
+    log.parent.mkdir(exist_ok=True)
     log.write_text('{"event":"previous"}\n', encoding='utf-8')
     try:
-        assert main_module.main([
-            'amalgkit', '--log_file', filename, 'rerun', '--report', report,
-            '--metadata', 'report', '--manifest', 'none',
-        ]) == 0
+        assert main_module.main(['amalgkit', '--log_file', filename, command, *options]) == 0
     finally:
         configure_logging()
     records = [json.loads(line) for line in log.read_text(encoding='utf-8').splitlines()]

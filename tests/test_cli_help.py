@@ -116,6 +116,47 @@ def test_log_file_cannot_append_to_command_input(tmp_path, command, option, orig
     assert '--log_file' in out.stderr and option in out.stderr
 
 
+@pytest.mark.parametrize('command, relative, override, label', [
+    ('rerun', 'sanity/sanity_report.json', '--metadata', '--report'),
+    ('sanity', 'sanity/sanity_report.json', '--metadata', 'sanity_report.json'),
+    ('sanity', 'metadata/metadata.tsv', None, '--metadata'),
+    ('select', 'metadata/metadata.tsv', '--select_rules_tsv', '--metadata'),
+    ('select', 'metadata/metadata_original.tsv', None, 'metadata_original.tsv'),
+    ('select', 'metadata/metadata.tsv', '--metadata', 'metadata.tsv'),
+    ('select', 'metadata/metadata_original.tsv', '--metadata', 'metadata_original.tsv'),
+    ('select', 'metadata/pivot_qualified.tsv', '--metadata', 'pivot_qualified.tsv'),
+    ('select', 'metadata/pivot_selected.tsv', '--metadata', 'pivot_selected.tsv'),
+    ('select', 'select_rules.tsv', '--metadata', '--select_rules_tsv'),
+    ('select', 'select_rules.tsv', '--species_tsv', '--select_rules_tsv'),
+])
+def test_log_alias_cannot_append_to_workspace_file(tmp_path, command, relative, override, label):
+    data = tmp_path / relative
+    data.parent.mkdir(exist_ok=True)
+    data.write_bytes(b'original\n')
+    alias = tmp_path / 'events.jsonl'
+    alias.hardlink_to(data)
+    options = [override, str(tmp_path / 'other.tsv')] if override else []
+    out = run_cli('--log_file', str(alias), command, '--out_dir', str(tmp_path), *options)
+
+    assert data.read_bytes() == b'original\n'
+    assert out.returncode == 1
+    assert out.stdout == ''
+    assert out.stderr.startswith('ERROR: Cannot configure logging: ')
+    assert '--log_file' in out.stderr and label in out.stderr
+
+
+def test_existing_log_still_records_invalid_workspace(tmp_path):
+    log = tmp_path / 'events.jsonl'
+    log.touch()
+    invalid_dir = tmp_path / 'file'
+    invalid_dir.touch()
+    out = run_cli('--log_file', str(log), 'select', '--out_dir', str(invalid_dir))
+
+    assert out.returncode == 1
+    assert 'Output path exists but is not a directory' in out.stderr
+    assert 'command_failed' in log.read_text(encoding='utf-8')
+
+
 @pytest.mark.parametrize('debug', [False, True])
 def test_log_file_directory_fails_before_dispatch(tmp_path, debug):
     options = ['--debug'] if debug else []
