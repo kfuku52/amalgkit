@@ -112,10 +112,16 @@ effective values in `sampling_strategy` and `sampling_seed`.
 
 Batch mode writes:
 
+- `normalization_summary.tsv`
 - `select_summary.tsv`
 - `select_queue.tsv`
 - `external_manifest.tsv`
 - manifest sidecars for `all_tissues_ge30`, `all_tissues_ge3`, `all_tissues_ge1`, and `any_tissues_ge1`
+
+Before processing any species, `select` checks that these eight files have distinct
+paths and that none doubles as a directory or aliases `--species_tsv`,
+`--select_rules_tsv`, or per-species metadata files. This includes hard links.
+Existing regular files can be replaced. Symbolic-link destinations are rejected.
 
 Follow the species workspace paths in `external_manifest.tsv` for `getfastq`
 and later commands. The metadata inputs and root rules above are explicit:

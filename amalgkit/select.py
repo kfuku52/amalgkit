@@ -3,6 +3,8 @@ import os
 import re
 import shlex
 import shutil
+import stat
+import unicodedata
 import warnings
 from functools import lru_cache
 
@@ -604,7 +606,11 @@ def resolve_select_batch_output_path(args, out_dir, arg_name, default_filename):
     value = getattr(args, arg_name, 'inferred')
     if value == 'inferred':
         return os.path.join(out_dir, default_filename)
-    return os.path.realpath(value)
+    parent, filename = os.path.split(value)
+    if filename in ('', '.', '..'):
+        raise ValueError(f'--{arg_name} must name a file: {value}')
+    # Leave the final entry intact for preflight and the atomic writer.
+    return os.path.join(os.path.realpath(parent), filename)
 
 
 def resolve_select_batch_label(args, out_dir):
@@ -1802,6 +1808,46 @@ def manifest_sidecar_paths(manifest_tsv):
     )
 
 
+def _preflight_select_batch_outputs(outputs, inputs, out_dir, metadata_specieswise_dir, species_tokens):
+    """Check aggregate files against each other and the paths used by species workers."""
+    planned = {}
+    existing = []
+
+    def check(path, *, aggregate=False):
+        # Missing files have no inode yet, and a file cannot also be a parent directory.
+        key = unicodedata.normalize('NFC', path).casefold()
+        for other_key, other in planned.items():
+            if os.path.commonpath((key, other_key)) in (key, other_key):
+                raise ValueError(f'Select batch paths overlap: {other} and {path}')
+        if aggregate:
+            planned[key] = path
+        elif not existing:
+            return
+        try:
+            current = os.stat(path, follow_symlinks=not aggregate)
+        except FileNotFoundError:
+            return
+        if aggregate:
+            if stat.S_ISLNK(current.st_mode):
+                raise ValueError(f'Refusing symbolic-link select batch output: {path}')
+            if not stat.S_ISREG(current.st_mode):
+                raise IsADirectoryError(f'Select batch output is not a regular file: {path}')
+        for other, info in existing:
+            if os.path.samestat(current, info):
+                raise ValueError(f'Select batch output {other} conflicts with {path}')
+        if aggregate:
+            existing.append((path, current))
+
+    for path in outputs:
+        check(path, aggregate=True)
+    for path in inputs:
+        check(path)
+    for token in species_tokens:
+        check(os.path.join(metadata_specieswise_dir, token, f'{token}.metadata.tsv'))
+        for filename in ('metadata.tsv', 'metadata_original.tsv', 'pivot_qualified.tsv', 'pivot_selected.tsv'):
+            check(os.path.join(out_dir, token, 'metadata', filename))
+
+
 def load_select_species_table(path_species_tsv):
     species_df = pandas.read_csv(path_species_tsv, sep='\t', dtype=str, keep_default_na=False).fillna('')
     if 'scientific_name' not in species_df.columns:
@@ -1893,7 +1939,6 @@ def _run_select_batch_task(task, args, species_count, select_rules, select_param
 
 def select_batch_main(args):
     out_dir = os.path.realpath(args.out_dir)
-    os.makedirs(out_dir, exist_ok=True)
     select_rules_tsv = resolve_select_rules_tsv(args, out_dir=out_dir)
     select_config = read_select_config(select_rules_tsv)
     select_rules = select_config['rules']
@@ -1903,11 +1948,18 @@ def select_batch_main(args):
         raise FileNotFoundError(
             'metadata_specieswise directory not found: {}'.format(metadata_specieswise_dir)
         )
-    species_df = load_select_species_table(os.path.realpath(args.species_tsv))
+    species_tsv = os.path.realpath(args.species_tsv)
+    species_df = load_select_species_table(species_tsv)
     summary_tsv = resolve_select_batch_output_path(args, out_dir, 'summary_tsv', 'select_summary.tsv')
     queue_tsv = resolve_select_batch_output_path(args, out_dir, 'queue_tsv', 'select_queue.tsv')
     manifest_tsv = resolve_select_batch_output_path(args, out_dir, 'manifest_tsv', 'external_manifest.tsv')
     normalization_summary_tsv = os.path.join(out_dir, 'normalization_summary.tsv')
+    sidecars = manifest_sidecar_paths(manifest_tsv)
+    _preflight_select_batch_outputs(
+        (summary_tsv, queue_tsv, manifest_tsv, normalization_summary_tsv, *sidecars),
+        (species_tsv, select_rules_tsv), out_dir, metadata_specieswise_dir, species_df['species_token'],
+    )
+    os.makedirs(out_dir, exist_ok=True)
     batch_label = resolve_select_batch_label(args, out_dir)
     print('select batch: processing {} species'.format(species_df.shape[0]), flush=True)
     task_items = [
@@ -2004,7 +2056,7 @@ def select_batch_main(args):
     atomic_write_dataframe(queue_df, queue_tsv, sep='\t', index=False)
     manifest_df = build_select_manifest_df(queue_df, batch_label=batch_label)
     atomic_write_dataframe(manifest_df, manifest_tsv, sep='\t', index=False)
-    ge30_manifest_tsv, ge3_manifest_tsv, all_ge1_manifest_tsv, any_ge1_manifest_tsv = manifest_sidecar_paths(manifest_tsv)
+    ge30_manifest_tsv, ge3_manifest_tsv, all_ge1_manifest_tsv, any_ge1_manifest_tsv = sidecars
     atomic_write_dataframe(manifest_df.loc[manifest_df['queue_tier'] == 'all_tissues_ge30', :], ge30_manifest_tsv, sep='\t', index=False)
     atomic_write_dataframe(manifest_df.loc[manifest_df['queue_tier'] == 'all_tissues_ge3', :], ge3_manifest_tsv, sep='\t', index=False)
     atomic_write_dataframe(manifest_df.loc[manifest_df['queue_tier'] == 'all_tissues_ge1', :], all_ge1_manifest_tsv, sep='\t', index=False)

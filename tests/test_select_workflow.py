@@ -359,6 +359,75 @@ class TestSelectMain:
 
 
 class TestSelectBatchMain:
+    @pytest.fixture
+    def planned_batch(self, tmp_path, monkeypatch):
+        species = tmp_path / 'species.tsv'
+        species.write_text('scientific_name\tspecies_token\nFirst\tA\nSecond\tB\n')
+        rules = tmp_path / 'rules.tsv'
+        write_select_rules(rules, build_test_validate_rows())
+        (tmp_path / 'metadata_specieswise').mkdir()
+
+        def unexpected_work(*args, **kwargs):
+            pytest.fail('Invalid batch destinations must fail before dispatch or writing')
+
+        for name in ('_run_select_batch_task', 'run_tasks_with_optional_threads', 'atomic_write_dataframe'):
+            monkeypatch.setattr('amalgkit.select.' + name, unexpected_work)
+        return SimpleNamespace(
+            out_dir=str(tmp_path / 'batch'), species_tsv=str(species), select_rules_tsv=str(rules), internal_jobs=1,
+        )
+
+    @pytest.mark.parametrize('paths', [
+        {'summary_tsv': 'batch/select_queue.tsv'},
+        {'manifest_tsv': 'batch/normalization_summary.tsv'},
+        {'queue_tsv': 'plan_all_tissues_ge3.txt', 'manifest_tsv': 'plan.txt'},
+        {'summary_tsv': 'café.tsv', 'queue_tsv': 'CAFE\u0301.TSV'},
+        {'summary_tsv': 'reports', 'manifest_tsv': 'reports/plan.tsv'},
+        {'summary_tsv': 'batch/external_manifest_any_tissues_ge1.tsv/child'},
+        {'manifest_tsv': 'species.tsv'},
+        {'queue_tsv': 'rules.tsv'},
+        {'summary_tsv': 'metadata_specieswise/B/B.metadata.tsv'},
+        {'queue_tsv': 'batch/B/metadata/metadata.tsv'},
+        {'manifest_tsv': 'batch/B/metadata'},
+    ])
+    def test_rejects_overlapping_batch_paths_before_dispatch(self, planned_batch, tmp_path, paths):
+        for option, path in paths.items():
+            setattr(planned_batch, option, str(tmp_path / path))
+        with pytest.raises(ValueError, match='conflict|overlap'):
+            select_main(planned_batch)
+        assert not (tmp_path / 'batch').exists()
+
+    @pytest.mark.parametrize('source', ['species.tsv', 'rules.tsv', 'select_summary.tsv'])
+    def test_rejects_batch_sidecar_hard_links(self, planned_batch, tmp_path, source):
+        planned_batch.manifest_tsv = str(tmp_path / 'plan')
+        planned_batch.summary_tsv = str(tmp_path / 'select_summary.tsv')
+        (tmp_path / 'select_summary.tsv').write_text('previous summary')
+        original = tmp_path / source
+        before = original.read_bytes()
+        sidecar = tmp_path / 'plan_all_tissues_ge30.tsv'
+        sidecar.hardlink_to(original)
+        with pytest.raises(ValueError, match='conflict'):
+            select_main(planned_batch)
+        assert sidecar.samefile(original)
+        assert original.read_bytes() == before
+
+    @pytest.mark.parametrize('kind', ['symlink', 'dangling', 'directory', 'file_parent'])
+    def test_rejects_invalid_batch_destination(self, planned_batch, tmp_path, kind):
+        target = tmp_path / 'unrelated'
+        target.write_text('keep')
+        destination = tmp_path / 'summary.tsv'
+        if kind == 'directory':
+            destination.mkdir()
+        elif kind == 'file_parent':
+            destination = target / 'nested' / 'summary.tsv'
+        else:
+            destination.symlink_to(target if kind == 'symlink' else tmp_path / 'missing')
+        planned_batch.summary_tsv = str(destination)
+        with pytest.raises((ValueError, IsADirectoryError, NotADirectoryError)):
+            select_main(planned_batch)
+        assert target.read_text() == 'keep'
+        assert not (tmp_path / 'missing').exists()
+        assert not (tmp_path / 'batch').exists()
+
     def test_batch_mode_writes_summary_queue_and_manifest(self, tmp_path):
         metadata_specieswise_dir = tmp_path / 'metadata_specieswise'
         metadata_specieswise_dir.mkdir()
@@ -644,6 +713,9 @@ class TestSelectBatchMain:
         monkeypatch.setattr('amalgkit.select._resolve_select_species_jobs', fake_resolve_jobs)
         monkeypatch.setattr('amalgkit.select.run_tasks_with_optional_threads', fake_run_tasks)
 
+        summary = tmp_path / 'summary.tsv'
+        summary.write_text('old summary')
+        reports = tmp_path / 'reports'
         args = SimpleNamespace(
             out_dir=str(tmp_path / 'select_batch'),
             select_rules_tsv=str(rules_path),
@@ -655,9 +727,9 @@ class TestSelectBatchMain:
             max_sample=None,
             species_tsv=str(species_tsv),
             metadata_specieswise_dir=str(metadata_specieswise_dir),
-            summary_tsv='inferred',
-            queue_tsv='inferred',
-            manifest_tsv='inferred',
+            summary_tsv=str(summary),
+            queue_tsv=str(reports / 'queue.tsv'),
+            manifest_tsv=str(reports / 'plan'),
             batch_label='inferred',
             threads='auto',
             internal_jobs='auto',
@@ -669,6 +741,10 @@ class TestSelectBatchMain:
         assert observed['task_count'] == 2
         assert observed['used_parallel'] is True
         assert observed['max_workers'] == 2
+        assert len(pandas.read_csv(summary, sep='\t')) == 2
+        assert (reports / 'queue.tsv').is_file()
+        assert (reports / 'plan').is_file()
+        assert (reports / 'plan_all_tissues_ge1.tsv').is_file()
 
 
 class TestCliEntry:
