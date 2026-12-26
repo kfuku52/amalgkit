@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -268,7 +269,67 @@ def test_successful_default_dependency_probe_is_cached(tmp_path):
     probe_dependency_command(command=command, label='python')
 
     assert counter_path.read_text(encoding='utf-8') == '1'
+    probe_dependency_command(command=[*command, '--help'], label='python')
+    probe_dependency_command(command=command, label='python', timeout_seconds=None)
+    probe_dependency_command(command=command, label='python')
+    assert counter_path.read_text(encoding='utf-8') == '3'
     clear_dependency_probe_cache()
+    probe_dependency_command(command=command, label='python')
+    assert counter_path.read_text(encoding='utf-8') == '4'
+    clear_dependency_probe_cache()
+
+
+def _write_probe(path, body):
+    path.write_text(f'#!/bin/sh\n{body}\n', encoding='utf-8')
+    path.chmod(0o700)
+
+
+@pytest.fixture
+def probe_script(tmp_path):
+    path = tmp_path / 'probe'
+    _write_probe(path, 'echo one')
+    clear_dependency_probe_cache()
+    yield path
+    clear_dependency_probe_cache()
+
+
+def test_dependency_probe_detects_same_size_replacement(probe_script):
+    command = [str(probe_script), '--version']
+    assert probe_dependency_command(command, 'tool')[1] == 'one\n'
+
+    replacement = probe_script.with_name('replacement')
+    _write_probe(replacement, 'echo two')
+    mtime = probe_script.stat().st_mtime_ns
+    os.utime(replacement, ns=(mtime, mtime))
+    replacement.replace(probe_script)
+    assert probe_dependency_command(command, 'tool')[1] == 'two\n'
+
+
+def test_dependency_probe_reports_removed_executable(probe_script):
+    command = [str(probe_script)]
+    probe_dependency_command(command, 'tool')
+    probe_script.unlink()
+    with pytest.raises(FileNotFoundError, match='tool executable not found'):
+        probe_dependency_command(command, 'tool')
+
+
+@pytest.mark.parametrize('executable', ['./probe', 'probe'])
+def test_dependency_probe_follows_relative_lookup_after_chdir(probe_script, monkeypatch, executable):
+    other = probe_script.parent / 'other'
+    other.mkdir()
+    _write_probe(other / 'probe', 'echo two')
+    monkeypatch.setenv('PATH', '.')
+    monkeypatch.chdir(probe_script.parent)
+    assert probe_dependency_command([executable], 'tool')[1] == 'one\n'
+    monkeypatch.chdir(other)
+    assert probe_dependency_command([executable], 'tool')[1] == 'two\n'
+
+
+def test_dependency_probe_preserves_invocation_name(probe_script, monkeypatch):
+    monkeypatch.setenv('PATH', str(probe_script.parent))
+    for name in (probe_script.name, str(probe_script)):
+        result, _, _ = probe_dependency_command([name], 'tool')
+        assert result.args == [name]
 
 
 @pytest.mark.slow

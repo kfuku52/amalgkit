@@ -1,5 +1,6 @@
 import inspect
 import math
+import os
 import shutil
 import subprocess
 import sys
@@ -17,7 +18,9 @@ DEPENDENCY_PROBE_TIMEOUT_SECONDS = 30
 
 _DEFAULT_SUBPROCESS_RUN = subprocess.run
 _DEFAULT_SUBPROCESS_CHECK_CALL = subprocess.check_call
-_DEPENDENCY_PROBE_CACHE: dict[tuple[str, tuple[str, ...], float | None], Any] = {}
+_ProbeKey = tuple[str, tuple[str, ...], float | None]
+_ExecutableIdentity = tuple[str, int, int, int, int, int]
+_DEPENDENCY_PROBE_CACHE: dict[_ProbeKey, tuple[_ExecutableIdentity, Any]] = {}
 _DEPENDENCY_PROBE_CACHE_LOCK = threading.Lock()
 
 
@@ -232,6 +235,18 @@ def run_logged_check_call(
         raise FileNotFoundError(f"{not_found_label} executable not found: {command[0]}") from exc
 
 
+def _probe_executable_identity(name: str) -> _ExecutableIdentity | None:
+    try:
+        path = shutil.which(name)
+        if path is None:
+            return None
+        info = os.stat(path)
+        return (os.path.abspath(path), info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    except OSError:
+        # Let the actual probe report lookup or execution errors.
+        return None
+
+
 def probe_dependency_command(
     command,
     label,
@@ -239,21 +254,26 @@ def probe_dependency_command(
     timeout_seconds=DEPENDENCY_PROBE_TIMEOUT_SECONDS,
 ):
     cache_key = None
+    identity = None
     if runner is _DEFAULT_SUBPROCESS_RUN:
-        executable = shutil.which(str(command[0])) or str(command[0])
+        # Keep one current file identity per invocation, including the original argv[0].
         cache_key = (
-            executable,
+            str(command[0]),
             tuple(str(part) for part in command[1:]),
             None if timeout_seconds is None else float(timeout_seconds),
         )
+        identity = _probe_executable_identity(cache_key[0])
         with _DEPENDENCY_PROBE_CACHE_LOCK:
             cached = _DEPENDENCY_PROBE_CACHE.get(cache_key)
+            if cached is not None and cached[0] != identity:
+                del _DEPENDENCY_PROBE_CACHE[cache_key]
+                cached = None
         if cached is not None:
             get_logger("subprocess").debug(
                 "dependency_probe_cache_hit",
                 extra={"event": "dependency_probe_cache_hit", "command": format_command(command)},
             )
-            return cached
+            return cached[1]
 
     result = run_checked_command(
         command=command,
@@ -266,9 +286,9 @@ def probe_dependency_command(
             f"{label} dependency probe failed with exit code {result.returncode}: {command_txt}"
         ),
     )
-    if cache_key is not None:
+    if cache_key is not None and identity is not None:
         with _DEPENDENCY_PROBE_CACHE_LOCK:
-            _DEPENDENCY_PROBE_CACHE[cache_key] = result
+            _DEPENDENCY_PROBE_CACHE[cache_key] = (identity, result)
     return result
 
 
