@@ -57,6 +57,11 @@ facades can be removed only in a documented breaking release.
 
 ## Data and failure contracts
 
+The main parser and its subparsers pass argument error messages through
+`redact_url_for_logging` before argparse writes them to stderr. For valid URLs
+the redactor removes credentials, query strings and fragments while keeping
+the host and path. The arguments themselves are unchanged.
+
 Large tables must be validated or transformed in chunks unless the algorithm
 requires the full matrix. `output_contracts.py` is the source of truth for
 cross-command schemas. Avoid adding a second validator to a producer or to
@@ -65,6 +70,15 @@ cross-command schemas. Avoid adding a second validator to a producer or to
 Merge checks one header record for duplicate required names before pandas can
 rename them. It reads the selected columns in one data pass per input and
 applies the same ID and numeric checks as the streaming validator.
+Merge rejects an implicit pandas index even when the target IDs match the
+first run.
+
+For plain abundance `.tsv` files with exactly the five required columns in
+any order, merge reads all columns and disables low-memory batching to
+avoid silently dropping surplus fields. For these files, the streaming
+validator used by `quant` and `sanity` parses each chunk independently with
+the original header to catch extra fields even on the first row of a chunk.
+
 Identifier columns are read as lexical tokens before type inference.
 `0001`, `1`, and `NA` are different identifiers.
 Only empty annotation cells represent missing IDs. Numeric columns retain their
@@ -85,6 +99,13 @@ The streaming validator retains at most 50,000 prior IDs in Python. Larger
 inventories spill to a private SQLite file with a 2 MiB page cache, preserving
 exact cross-chunk duplicate detection. This scratch file is removed on success
 or error; enough temporary disk space is required for the ID inventory.
+
+Before `chmod`, `atomic_output_path` checks for a regular file and
+`staged_output_dir` checks for a directory. Both use `lstat` on the temporary
+path and recheck the destination for symlinks before publication. If the
+temporary entry is a symlink, publication stops and cleanup unlinks the
+symlink without following it. On failure, cleanup recurses only into the
+original staging directory.
 
 Output directory commits keep the previous directory if rollback fails and
 attach its recovery path to the original exception. Cleanup must never delete

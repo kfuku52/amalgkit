@@ -11,9 +11,16 @@ than the Releases page for those changes.
   `--log_level`. If the log file cannot be opened, report the error and exit
   before the command starts. Keep the active logging configuration if setup
   of replacement handlers fails.
+- Use the shared URL redactor for argument errors from the main parser and
+  its subcommands.
 - Reject duplicate required abundance column names in `quant`, `sanity` and
   `merge`. Merge checks one header record before reading the selected data
   columns in one pass per input.
+- Reject implicit row indexes in `merge`. Check standard five-column abundance
+  TSVs for surplus fields, even at chunk boundaries in `quant` and `sanity`.
+- Check temporary entry types before `chmod` in atomic file writes and staged
+  directory updates. If a symlink has replaced the temporary file or
+  directory, remove the link without following it.
 - Report task failures in input order even when labels repeat. Preserve the
   original `SystemExit` as the cause of the task's `RuntimeError`.
 - Refresh cached dependency probes when the executable path or file identity

@@ -48,21 +48,32 @@ does not rewrite existing results.
 
 The header of `quant/<run>/<run>_abundance.tsv` must contain `target_id`,
 `length`, `eff_length`, `est_counts` and `tpm` exactly once each.
-Extra columns are ignored, including `est_counts.1` and repeated
+Labelled extra columns are ignored, including `est_counts.1` and repeated
 `note` columns.
 
 For each input, `merge` checks one record (the full TSV header), then makes
 one pass over the data to read and validate the five selected columns.
-If you see `duplicate column names`, use the run and path in the error to
-inspect the original TSV header as plain text. Look for the named column
-twice, including quoted copies such as `est_counts` and `"est_counts"`.
-Regenerate the ambiguous table before retrying.
+If the read fails, use the run and path in the error to inspect the original
+TSV as plain text with tabs visible.
+
+- `duplicate column names` means a required name appears more than once.
+  Look for quoted copies such as `est_counts` and `"est_counts"`.
+- `more fields than its header` means a data row has an extra field with no
+  matching header column. Look for a stray tab, including one at the end
+  of a row, or an unlabelled index at the start.
+
+Regenerate the affected table with a matching header before retrying.
 
 As in `quant` and `sanity`, tables need data rows, unique nonempty `target_id`
 values and finite nonnegative reference lengths, effective lengths, counts and
 TPM. Each selected run also needs valid quant run-info JSON with a mapping
 percentage from 0 to 100.
+
 If validation fails, `merge` leaves the previous merge directory in place.
+If rollback fails while replacing `merge/`, keep the directory named in
+`Previous output preserved for recovery at`. It may be the only copy of the
+previous results. Check its contents and any existing `merge/` directory
+before restoring the results or retrying.
 
 For confirmed older **kallisto** outputs that have no run-info JSON, pass
 `--legacy_kallisto_run_info`. This records `backend=kallisto` and
