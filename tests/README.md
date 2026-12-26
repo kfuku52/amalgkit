@@ -33,7 +33,9 @@ checking that it selects the intended tests.
 | Changed surface | Focused checks and when to extend them |
 | --- | --- |
 | CLI arguments, help or examples | `tests/test_cli_parser.py tests/test_cli_help.py`; add `tests/test_documented_workflows.py` for example handoffs and run `python .github/scripts/check_docs.py` for syntax/default/link drift |
+| CLI logging, timing or `--log_file` conflicts | `tests/test_cli_utils.py tests/test_logging_utils.py tests/test_main.py tests/test_cli_help.py` cover timed handlers, JSONL events, path checks and CLI subprocesses |
 | A command's implementation | Its `tests/test_<command>*.py` files; include its workflow tests even though the fast lane excludes `integration` |
+| Atomic writes and staged directories | `tests/test_output_utils.py tests/test_filter_utils.py` cover preparation, cleanup and publication. Include `tests/test_select_outputs.py` for metadata and pivot symlinks |
 | Tables, identifiers, output validation or cleanup | `tests/test_output_contracts.py tests/test_workflow_contracts.py`; include affected producer/consumer tests such as `tests/test_quant_outputs.py tests/test_merge.py tests/test_util_metadata.py` |
 | TMM, filtering or batch models | `tests/test_tmm_norm_factors.py tests/test_cstmm*.py`, relevant `tests/test_per_species*.py` / `tests/test_cross_species*.py` / `tests/test_batch_effect*.py`; preserve independent oracles in [reference/README.md](reference/README.md) and fixture provenance |
 | External runner, download or resume | Relevant `tests/test_getfastq*.py`, `tests/test_quant*.py`, `tests/test_gsa*.py` and runner tests; real-tool coverage below is additional and needs installed binaries |

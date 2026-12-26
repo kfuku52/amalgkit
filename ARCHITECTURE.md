@@ -27,6 +27,11 @@ main.py -> cli_parser.py -> lazy command handler
 `cli_parser.py` owns argument compatibility. Command modules own orchestration,
 not low-level reusable algorithms.
 
+The timed handler in `cli_utils.py` logs one `command_end` on success, including
+an early `AmalgkitExit` with exit code 0. Early exits omit the usual stdout
+footer. Nonzero exits and other exceptions log `command_failed`. Both events
+use a monotonic clock for `duration_seconds`.
+
 ## Stable boundaries
 
 | Module | Responsibility |
@@ -61,6 +66,15 @@ The main parser and its subparsers pass argument error messages through
 `redact_url_for_logging` before argparse writes them to stderr. For valid URLs
 the redactor removes credentials, query strings and fragments while keeping
 the host and path. The arguments themselves are unchanged.
+
+Before creating log directories or opening `--log_file`, `main.py` checks for
+conflicts with the explicit file options and selected workspace paths listed
+in [Diagnostic logging](.wiki/Architecture-and-development.md#diagnostic-logging).
+It resolves symlinks and detects existing hard links. If either path is
+missing, it compares resolved names after Unicode NFC normalization and case
+folding. The check does not read files, scan directories or detect later
+path changes. Keep logs separate from paths named inside reports, other
+inferred files and derived outputs such as manifest sidecars.
 
 Large tables must be validated or transformed in chunks unless the algorithm
 requires the full matrix. `output_contracts.py` is the source of truth for
@@ -109,12 +123,23 @@ success or failure, even if SQLite fails to close. Close and removal errors
 include the scratch path. They fail an otherwise successful scan or appear
 as notes on the original error.
 
+When staging `metadata/`, `select` copies unrelated symlinks as links, including
+directory and dangling links. It rejects symlinks at `metadata.tsv`,
+`metadata_original.tsv`, `pivot_qualified.tsv` or `pivot_selected.tsv` before
+replacing the directory.
+
+During atomic output preparation, `output_utils.py` uses `fstat` to identify
+the temporary file and file permission probe before closing each descriptor.
+If `close` fails, cleanup attempts removal only when `lstat` still matches the
+recorded device and inode. Replaced or unidentified entries stay in place.
+Cleanup failures and skipped removals add path details to the original error.
+
 Before `chmod`, `atomic_output_path` checks for a regular file and
 `staged_output_dir` checks for a directory. Both use `lstat` on the temporary
-path and recheck the destination for symlinks before publication. If the
-temporary entry is a symlink, publication stops and cleanup unlinks the
-symlink without following it. On failure, cleanup recurses only into the
-original staging directory.
+path and recheck the destination for symlinks before publication. If this
+check finds a symlink at the temporary path, publication stops and cleanup
+unlinks the symlink without following it. On failure, cleanup recurses only
+into the original staging directory.
 
 Output directory commits keep the previous directory if rollback fails and
 attach its recovery path to the original exception. Cleanup must never delete

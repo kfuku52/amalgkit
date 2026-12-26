@@ -11,6 +11,12 @@ than the Releases page for those changes.
   `--log_level`. If the log file cannot be opened, report the error and exit
   before the command starts. Keep the active logging configuration if setup
   of replacement handlers fails.
+- Log one `command_end` on successful early exits. Timed commands use a
+  monotonic clock for `duration_seconds` on both `command_end` and `command_failed`.
+- Reject `--log_file` conflicts with explicit file options and selected
+  workspace paths before creating log directories or opening the log.
+  See [Diagnostic logging](.wiki/Architecture-and-development.md#diagnostic-logging)
+  for the exact scope. Keep logs separate from other inferred and derived files.
 - Keep JSONL diagnostics on one line even when paths contain non-UTF-8
   bytes or messages contain Unicode line separators.
 - Use the shared URL redactor for argument errors from the main parser and
@@ -32,9 +38,14 @@ than the Releases page for those changes.
   every `scientific_name` is blank. Before processing any species, it checks
   all eight output paths for conflicts with one another, inputs and per-species
   files, including hard links. It rejects symlinks and non-regular destinations.
+- `select` preserves unrelated symlinks in `metadata/`, including dangling
+  links. If either pivot TSV is a symlink, it stops before replacing the directory.
+- On a close failure during atomic output preparation, attempt cleanup only
+  if the temporary file or permission probe still matches the original.
+  Leave replaced or unidentified entries in place and report their paths.
 - Check temporary entry types before `chmod` in atomic file writes and staged
-  directory updates. If a symlink has replaced the temporary file or
-  directory, remove the link without following it.
+  directory updates. At publication, remove a symlink that replaced the
+  temporary file or directory without following it.
 - Report task failures in input order even when labels repeat. Preserve the
   original `SystemExit` as the cause of the task's `RuntimeError`. Show cleanup
   and rollback notes from nested task failures in CLI errors.
