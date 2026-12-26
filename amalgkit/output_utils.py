@@ -10,6 +10,43 @@ from pathlib import Path
 _DELIMITED_TEXT_UNSAFE_PATTERN = re.compile(r'[\r\n\t]+')
 
 
+@contextmanager
+def _prepare_temporary_path(path, fd, *, remove_probe=None):
+    """Remove probes on exit and temporary files only if preparation fails."""
+    def remove():
+        if not os.path.samestat(owned, os.lstat(path)):
+            raise OSError(f'Temporary path was replaced: {path}')
+        if remove_probe is None:
+            os.unlink(path)
+        else:
+            remove_probe(path)
+
+    try:
+        owned = os.lstat(path) if fd is None else os.fstat(fd)
+    except BaseException as exc:
+        # A pathname lookup cannot establish which file the descriptor opened.
+        if fd is not None:
+            try:
+                os.close(fd)
+            except BaseException as close_exc:
+                exc.add_note(f'Close failed for {path}: {close_exc}')
+        exc.add_note(f'Unable to verify ownership of {path}. Cleanup skipped. Inspect the path manually.')
+        raise
+
+    try:
+        if fd is not None:
+            os.close(fd)
+        yield owned
+    except BaseException as exc:
+        try:
+            remove()
+        except BaseException as cleanup_exc:
+            exc.add_note(f'Temporary output cleanup failed for {path}: {cleanup_exc}')
+        raise
+    if remove_probe is not None:
+        remove()
+
+
 def get_default_creation_mode(parent_dir, is_directory):
     probe_path = os.path.join(
         parent_dir,
@@ -17,16 +54,13 @@ def get_default_creation_mode(parent_dir, is_directory):
     )
     if is_directory:
         os.mkdir(probe_path, mode=0o777)
-        try:
-            return os.stat(probe_path, follow_symlinks=False).st_mode & 0o777
-        finally:
-            os.rmdir(probe_path)
-    descriptor = os.open(probe_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
-    os.close(descriptor)
-    try:
-        return os.stat(probe_path, follow_symlinks=False).st_mode & 0o777
-    finally:
-        os.remove(probe_path)
+        descriptor = None
+        remove_probe = os.rmdir
+    else:
+        descriptor = os.open(probe_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
+        remove_probe = os.remove
+    with _prepare_temporary_path(probe_path, descriptor, remove_probe=remove_probe) as probe:
+        return probe.st_mode & 0o777
 
 
 def _cleanup_temporary_output(path, exc, *, owned_dir=None):
@@ -65,11 +99,11 @@ def atomic_output_path(outpath, prefix='amalgkit_atomic_', suffix=None):
     if tmp_suffix is None:
         tmp_suffix = os.path.splitext(real_outpath)[1]
     fd, tmp_path = tempfile.mkstemp(prefix=prefix, suffix=tmp_suffix, dir=parent_dir)
-    os.close(fd)
-    try:
+    with _prepare_temporary_path(tmp_path, fd):
         output_mode = get_default_creation_mode(parent_dir, is_directory=False)
         if os.path.isfile(real_outpath):
             output_mode = os.stat(real_outpath, follow_symlinks=False).st_mode & 0o777
+    try:
         yield tmp_path
         if not stat.S_ISREG(os.lstat(tmp_path).st_mode):
             raise ValueError('Temporary output is not a regular file: {}'.format(tmp_path))
