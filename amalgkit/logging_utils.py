@@ -53,34 +53,46 @@ def get_logger(name: str | None = None) -> logging.Logger:
     return logging.getLogger(LOGGER_NAME if name is None else f"{LOGGER_NAME}.{name}")
 
 
-def configure_logging(level: str | None = None, log_file: str | None = None) -> logging.Logger:
-    """Configure JSONL logging without changing third-party root loggers."""
-    logger = get_logger()
-    for handler in list(logger.handlers):
-        logger.removeHandler(handler)
-        handler.close()
-    logger.propagate = False
+def _prepare_logging(level: str | None, log_file: str | None) -> tuple[int, list[logging.Handler]]:
     if level is None and not log_file:
-        logger.setLevel(logging.CRITICAL + 1)
-        logger.addHandler(logging.NullHandler())
-        return logger
+        return logging.CRITICAL + 1, [logging.NullHandler()]
+
     resolved_level = getattr(logging, str(level or DEFAULT_LOG_LEVEL).upper(), logging.INFO)
-    logger.setLevel(resolved_level)
     formatter = JsonLogFormatter()
+    handlers: list[logging.Handler] = []
+    try:
+        if level is not None:
+            handlers.append(logging.StreamHandler(sys.stderr))
+        if log_file:
+            resolved_path = os.path.realpath(os.path.expanduser(str(log_file)))
+            parent = os.path.dirname(resolved_path)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            handlers.append(logging.FileHandler(resolved_path, encoding="utf-8"))
+        for handler in handlers:
+            handler.setLevel(resolved_level)
+            handler.setFormatter(formatter)
+    except BaseException as exc:
+        for handler in handlers:
+            try:
+                handler.close()
+            except Exception as close_error:
+                exc.add_note(f"Failed to close unused log handler: {close_error}")
+        raise
+    return resolved_level, handlers
 
-    if level is not None:
-        stream_handler = logging.StreamHandler(sys.stderr)
-        stream_handler.setLevel(resolved_level)
-        stream_handler.setFormatter(formatter)
-        logger.addHandler(stream_handler)
 
-    if log_file:
-        resolved_path = os.path.realpath(os.path.expanduser(str(log_file)))
-        parent = os.path.dirname(resolved_path)
-        if parent:
-            os.makedirs(parent, exist_ok=True)
-        file_handler = logging.FileHandler(resolved_path, encoding="utf-8")
-        file_handler.setLevel(resolved_level)
-        file_handler.setFormatter(formatter)
-        logger.addHandler(file_handler)
+def configure_logging(level: str | None = None, log_file: str | None = None) -> logging.Logger:
+    """Replace AMALGKIT logging only after all new handlers are ready."""
+    logger = get_logger()
+    resolved_level, handlers = _prepare_logging(level, log_file)
+    previous = logger.handlers.copy()
+    logger.setLevel(resolved_level)
+    logger.propagate = False
+    for handler in previous:
+        logger.removeHandler(handler)
+    for handler in handlers:
+        logger.addHandler(handler)
+    for handler in previous:
+        handler.close()
     return logger

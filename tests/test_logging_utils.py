@@ -1,7 +1,10 @@
 import json
+import logging
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 from amalgkit.logging_utils import configure_logging, get_logger
 
@@ -9,7 +12,30 @@ from amalgkit.logging_utils import configure_logging, get_logger
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_structured_file_logging_includes_workflow_context(tmp_path):
+@pytest.fixture
+def isolated_logger():
+    logger = get_logger()
+    handlers = logger.handlers.copy()
+    level, propagate = logger.level, logger.propagate
+    for handler in handlers:
+        logger.removeHandler(handler)
+    try:
+        yield logger
+    finally:
+        for handler in logger.handlers.copy():
+            logger.removeHandler(handler)
+            handler.close()
+        for handler in handlers:
+            logger.addHandler(handler)
+        logger.setLevel(level)
+        logger.propagate = propagate
+
+
+def _messages(text):
+    return [json.loads(line)["message"] for line in text.splitlines()]
+
+
+def test_structured_file_logging_includes_workflow_context(tmp_path, isolated_logger):
     log_path = tmp_path / "logs" / "amalgkit.jsonl"
     configure_logging(level="INFO", log_file=str(log_path))
 
@@ -23,6 +49,77 @@ def test_structured_file_logging_includes_workflow_context(tmp_path):
     assert payload["command"] == "quant"
     assert payload["run_id"] == "SRR001"
     assert payload["level"] == "INFO"
+
+
+def test_failed_reconfiguration_preserves_file_until_successful_retry(tmp_path, capsys, isolated_logger):
+    root = logging.getLogger()
+    root_state = (root.level, root.propagate, root.handlers.copy())
+    original = tmp_path / "original.jsonl"
+    replacement = tmp_path / "replacement.jsonl"
+    logger = configure_logging(log_file=str(original))
+    (file_handler,) = logger.handlers
+    stream = file_handler.stream
+    child = get_logger("test")
+    child.info("before")
+
+    with pytest.raises(IsADirectoryError):
+        configure_logging(level="DEBUG", log_file=str(tmp_path))
+
+    child.debug("filtered")
+    child.info("after")
+    assert _messages(original.read_text(encoding="utf-8")) == ["before", "after"]
+    assert capsys.readouterr().err == ""
+    assert logger.handlers == [file_handler]
+    assert not stream.closed
+    assert logger.level == logging.INFO
+    assert not logger.propagate
+    assert (root.level, root.propagate, root.handlers) == root_state
+
+    assert configure_logging(level="DEBUG", log_file=str(replacement)) is logger
+    assert stream.closed
+    child.debug("retry")
+    configure_logging(level="DEBUG", log_file=str(replacement))
+    child.info("again")
+    configure_logging()
+    child.critical("disabled")
+
+    assert _messages(original.read_text(encoding="utf-8")) == ["before", "after"]
+    assert _messages(replacement.read_text(encoding="utf-8")) == ["retry", "again"]
+    assert _messages(capsys.readouterr().err) == ["retry", "again"]
+    assert (root.level, root.propagate, root.handlers) == root_state
+
+
+def test_failed_reconfiguration_preserves_stderr_and_propagation(tmp_path, capsys, isolated_logger):
+    logger = configure_logging(level="WARNING")
+    logger.propagate = True
+    handlers = logger.handlers.copy()
+    parent = tmp_path / "not-a-directory"
+    parent.touch()
+
+    with pytest.raises(FileExistsError):
+        configure_logging(log_file=str(parent / "log.jsonl"))
+
+    logger.info("filtered")
+    logger.warning("still active")
+    assert _messages(capsys.readouterr().err) == ["still active"]
+    assert logger.handlers == handlers
+    assert logger.level == logging.WARNING
+    assert logger.propagate
+
+
+def test_failed_handler_setup_closes_uninstalled_file(tmp_path, monkeypatch, isolated_logger):
+    streams = []
+
+    def fail_setup(handler, formatter):
+        streams.append(handler.stream)
+        raise RuntimeError("formatter setup failed")
+
+    monkeypatch.setattr(logging.FileHandler, "setFormatter", fail_setup)
+    with pytest.raises(RuntimeError, match="formatter setup failed"):
+        configure_logging(level="INFO", log_file=str(tmp_path / "unused.jsonl"))
+
+    assert streams[0].closed
+    assert isolated_logger.handlers == []
 
 
 def test_cli_log_file_records_command_lifecycle_without_log_level(tmp_path):
