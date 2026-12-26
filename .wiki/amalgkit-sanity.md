@@ -63,12 +63,13 @@ amalgkit sanity \
     --check getfastq,quant
 ```
 
-Limit species-based checks:
+Quote the entire `--species` list. Each comma-separated name must match
+`scientific_name` exactly. Spaces around commas are ignored.
 
 ```bash
 amalgkit sanity \
     --out_dir ./ \
-    --species "Homo sapiens,Mus musculus" \
+    --species "Homo sapiens, Mus musculus" \
     --check merge,busco,finalize
 ```
 

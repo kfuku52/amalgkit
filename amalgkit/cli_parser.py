@@ -798,7 +798,8 @@ def build_parser(command_handlers, command_names, version, prog=None):
     psa.add_argument('--run', metavar='RUN1,RUN2,...', default=None, type=str, required=False, action='store',
                      help='default=%(default)s: Optional comma-separated run IDs to limit sanity checks.')
     psa.add_argument('--species', metavar='SPECIES1,SPECIES2,...', default=None, type=str, required=False, action='store',
-                     help='default=%(default)s: Optional comma-separated scientific_name values to limit sanity checks.')
+                     help='default=%(default)s: Comma-separated exact scientific_name values. '
+                          'Quote the entire list to preserve spaces within names.')
     psa.add_argument('--quant_dir', metavar='PATH', default=None, type=str, required=False, action='store',
                      help='default=%(default)s: PATH to quant directory. Only required if quant directory is not '
                           'out_dir/quant/')

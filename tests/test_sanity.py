@@ -1320,6 +1320,34 @@ class TestSanityMain:
         assert comparison.is_symlink() and linked_input.is_symlink()
         assert metadata.read_text() == 'run\tscientific_name\n0001\tSp1\n'
 
+    def test_species_filter_matches_whole_scientific_names(self, tmp_path):
+        from amalgkit.main import build_main_parser
+
+        metadata = tmp_path / 'metadata.tsv'
+        metadata.write_text(
+            'run\tscientific_name\texclusion\tis_sampled\n'
+            'R1\tSample A\tno\tyes\n'
+            'R2\tSample B\tno\tyes\n'
+            'R3\tSample\tno\tyes\n'
+            'R4\tA\tno\tyes\n'
+            'R5\tSample A\texcluded\tyes\n'
+            'R6\tSample B\tno\tno\n'
+        )
+        args = build_main_parser().parse_args([
+            'sanity', '--out_dir', str(tmp_path), '--metadata', str(metadata),
+            '--species', ' Sample B, , Sample A ,Sample B,',
+            '--run', 'R1 R2,R3 R4 R5 R6', '--check', 'merge quant',
+        ])
+        sanity_main(args)
+
+        report = json.loads((tmp_path / 'sanity' / 'sanity_report.json').read_text())
+        assert report['species_filters'] == ['Sample B', 'Sample A']
+        assert report['run_filters'] == ['R1', 'R2', 'R3', 'R4', 'R5', 'R6']
+        assert report['requested_checks'] == ['merge', 'quant']
+        assert {(issue['check'], issue['target_id']) for issue in report['issues']} == {
+            ('merge', 'Sample A'), ('merge', 'Sample B'), ('quant', 'R1'), ('quant', 'R2'),
+        }
+
     def test_check_and_filter_options_limit_selected_runners_and_write_comparison(self, tmp_path, monkeypatch):
         out_dir = tmp_path / 'out'
         output_dir = out_dir / 'sanity'

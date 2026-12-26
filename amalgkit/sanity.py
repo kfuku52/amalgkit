@@ -688,12 +688,13 @@ def _resolve_metadata_path(args):
     return os.path.realpath(args.metadata)
 
 
-def _parse_csv_option(raw_value):
+def _parse_csv_option(raw_value, *, split_whitespace=True):
     if raw_value in [None, '']:
         return []
     values = []
     seen = set()
-    for item in re.split(r'[\s,]+', str(raw_value).strip()):
+    separator = r'[\s,]+' if split_whitespace else ','
+    for item in re.split(separator, str(raw_value).strip()):
         normalized = item.strip()
         if normalized == '':
             continue
@@ -706,7 +707,7 @@ def _parse_csv_option(raw_value):
 
 def _filter_metadata_for_sanity(args, metadata):
     run_filters = _parse_csv_option(getattr(args, 'run', None))
-    species_filters = _parse_csv_option(getattr(args, 'species', None))
+    species_filters = _parse_csv_option(getattr(args, 'species', None), split_whitespace=False)
     filtered_df = metadata.df.copy()
     eligible_mask = pandas.Series(True, index=filtered_df.index)
     if 'exclusion' in filtered_df.columns:
