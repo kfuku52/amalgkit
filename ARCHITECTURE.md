@@ -154,7 +154,8 @@ an un-restored backup. Private FASTQ links are retired as directory entries;
 their original source files are not owned or removed by AMALGKIT.
 
 `run_tasks_with_optional_threads` reports failures in input order, one per
-failed occurrence even when labels repeat. Results remain keyed by label.
+failed occurrence even when labels repeat. For each label, the result comes
+from its last successful input occurrence, regardless of completion order.
 `raise_task_failures` keeps the requested summary type and message. Its
 `ExceptionGroup` cause preserves the same order and worker tracebacks.
 For a task that raises `SystemExit`, the group contains a `RuntimeError`

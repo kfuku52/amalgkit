@@ -49,6 +49,8 @@ than the Releases page for those changes.
 - Check temporary entry types before `chmod` in atomic file writes and staged
   directory updates. At publication, remove a symlink that replaced the
   temporary file or directory without following it.
+- For repeated task labels, threaded runs now keep the result of the last
+  successful input occurrence, matching serial runs.
 - Report task failures in input order even when labels repeat. Preserve the
   original `SystemExit` as the cause of the task's `RuntimeError`. Show cleanup
   and rollback notes from nested task failures in CLI errors.

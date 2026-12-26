@@ -56,7 +56,9 @@ def run_tasks_with_optional_threads(
     fail_fast=False,
     stop_scheduling_on_failure=None,
 ):
-    """Run tasks and return completed results plus failures in input occurrence order.
+    """Return results by label and failures in input occurrence order.
+
+    For equal labels, the last successful input occurrence supplies the result.
 
     ``stop_scheduling_on_failure`` stops submitting new work after the first
     observed failure. Already-running threads cannot be terminated safely, so
@@ -98,6 +100,15 @@ def run_tasks_with_optional_threads(
             if stop_after_failure and failures:
                 break
         return _finish_task_batch(results, failures, tasks)
+
+    last_success_index: dict[Any, int] = {}
+
+    def record_success(index: int, value: Any) -> None:
+        task = tasks[index]
+        if index > last_success_index.get(task, -1):
+            results[task] = value
+            last_success_index[task] = index
+
     worker_count = min(worker_limit, len(tasks))
     if stop_after_failure:
         task_iter = enumerate(tasks)
@@ -112,7 +123,7 @@ def run_tasks_with_optional_threads(
                 for future in completed:
                     index = futures.pop(future)
                     try:
-                        results[tasks[index]] = future.result()
+                        record_success(index, future.result())
                         completed_without_failure += 1
                     except (Exception, SystemExit) as exc:
                         failures[index] = _task_exception(exc)
@@ -128,9 +139,9 @@ def run_tasks_with_optional_threads(
     with ThreadPoolExecutor(max_workers=worker_count) as executor:
         futures = {executor.submit(task_fn, task): index for index, task in enumerate(tasks)}
         for future in as_completed(futures):
-            index = futures[future]
+            index = futures.pop(future)
             try:
-                results[tasks[index]] = future.result()
+                record_success(index, future.result())
             except (Exception, SystemExit) as exc:
                 failures[index] = _task_exception(exc)
     return _finish_task_batch(results, failures, tasks)

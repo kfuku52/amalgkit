@@ -240,18 +240,8 @@ class TestRunTasksWithOptionalThreads:
         assert results == {}
         assert [task for task, _exc in failures] == [1]
 
-    @pytest.mark.parametrize('max_workers, stop', [(1, False), (3, False), (3, True)])
-    def test_failures_follow_input_occurrences(self, monkeypatch, max_workers, stop):
-        class Label(str):
-            pass
-
-        tasks = [Label('a'), Label('b'), Label('a')]
-        for index, task in enumerate(tasks):
-            task.error = ValueError(f'failure {index}')
-
-        def worker(task):
-            raise task.error
-
+    @pytest.fixture
+    def reverse_completions(self, monkeypatch):
         # Let every submitted task finish, then report completions in reverse submission order.
         def reverse_completed(futures):
             wait(futures)
@@ -262,6 +252,36 @@ class TestRunTasksWithOptionalThreads:
 
         monkeypatch.setattr('amalgkit.parallel_utils.as_completed', reverse_completed)
         monkeypatch.setattr('amalgkit.parallel_utils.wait', wait_in_reverse)
+
+    @pytest.mark.parametrize('max_workers, stop', [(1, False), (5, False), (5, True)])
+    def test_last_success_per_equal_key(self, reverse_completions, max_workers, stop):
+        error = ValueError('last occurrence failed')
+
+        def worker(task):
+            if task is True:
+                raise error
+            return repr(task)
+
+        # 1, 1.0 and True share a dict key, as do 2.0 and 2.
+        results, failures = run_tasks_with_optional_threads(
+            [1, 2.0, 1.0, 2, True], worker, max_workers=max_workers, stop_scheduling_on_failure=stop,
+        )
+
+        assert results == {1: '1.0', 2: '2'}
+        assert failures == [(True, error)]
+
+    @pytest.mark.parametrize('max_workers, stop', [(1, False), (3, False), (3, True)])
+    def test_failures_follow_input_occurrences(self, reverse_completions, max_workers, stop):
+        class Label(str):
+            pass
+
+        tasks = [Label('a'), Label('b'), Label('a')]
+        for index, task in enumerate(tasks):
+            task.error = ValueError(f'failure {index}')
+
+        def worker(task):
+            raise task.error
+
         results, failures = run_tasks_with_optional_threads(
             tasks, worker, max_workers=max_workers, stop_scheduling_on_failure=stop,
         )
