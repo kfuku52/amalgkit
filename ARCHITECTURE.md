@@ -79,9 +79,10 @@ first run.
 
 For plain abundance `.tsv` files with exactly the five required columns in
 any order, merge reads all columns and disables low-memory batching to
-avoid silently dropping surplus fields. For these files, the streaming
-validator used by `quant` and `sanity` parses each chunk independently with
-the original header to catch extra fields even on the first row of a chunk.
+avoid silently dropping surplus fields. For these files and plain merged
+matrix `.tsv` files checked by `sanity`, the streaming validator parses each
+bounded chunk independently with the complete original header record.
+This catches surplus fields even on the first row of a later chunk.
 
 Identifier columns are read as lexical tokens before type inference.
 `0001`, `1`, and `NA` are different identifiers.

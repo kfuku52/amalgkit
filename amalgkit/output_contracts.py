@@ -181,26 +181,40 @@ def read_count_matrix(path: str, *, allow_positional_id: bool = False) -> pandas
     return frame
 
 
-def _quant_chunks(path: str, context: str, chunk_size: int) -> Generator[pandas.DataFrame, None, None]:
+def _full_table_chunks(
+    path: str, context: str, chunk_size: int, first_column: str
+) -> Generator[pandas.DataFrame, None, None]:
     # The C parser can drop surplus fields at the start of a new chunk.
     # Parse each bounded batch independently so an implicit index is visible.
+    # Keep an unnamed leading field lexical so consecutive surplus integers
+    # cannot become a RangeIndex. Named columns retain their usual inference.
+    converters = {0: str, first_column: None, "target_id": str}
+
     def parse(lines: list[str]) -> pandas.DataFrame:
-        frame = pandas.read_csv(StringIO("".join(lines)), sep="\t", converters={"target_id": str}, low_memory=False)
+        frame = pandas.read_csv(StringIO("".join(lines)), sep="\t", converters=converters, low_memory=False)
         _reject_implicit_index(frame, context)
         return frame
 
     with open(path, encoding="utf-8-sig", newline="") as source:
-        header = next(line for line in source if line.strip())
-        lines = [header]
+        header = ""
+        lines: list[str] = []
         quoted = False
         for line in source:
+            if not lines and not line.strip():
+                continue
             lines.append(line)
             # A quoted field may include newlines. Escaped quotes occur in pairs.
             if '"' in line:
                 for field in line.split("\t"):
                     if (quoted or field.startswith('"')) and field.count('"') % 2:
                         quoted = not quoted
-            if len(lines) > chunk_size and not quoted:
+            if quoted:
+                continue
+            if not header:
+                # A quoted sample name can span multiple physical lines too.
+                header = "".join(lines)
+                lines = [header]
+            elif len(lines) > chunk_size:
                 yield parse(lines)
                 lines = [header]
         if len(lines) > 1:
@@ -259,18 +273,18 @@ def validate_nonempty_table(
     if not scan_columns:
         return ""
 
-    full_quant = is_quant and numeric_nonnegative_columns is not None and _selects_full_header(header, scan_columns)
+    full_header = numeric_nonnegative_columns is None or (is_quant and _selects_full_header(header, scan_columns))
     saw_data_row = False
     try:
-        if full_quant and comment is None and os.fspath(path).endswith(".tsv") and chunk_size > 0:
-            chunks = _quant_chunks(path, context, chunk_size)
+        if full_header and comment is None and os.fspath(path).endswith(".tsv") and chunk_size > 0:
+            chunks = _full_table_chunks(path, context, chunk_size, header[0])
         else:
             chunks = pandas.read_csv(
                 path,
                 sep="\t",
                 header=0,
                 comment=comment,
-                usecols=None if numeric_nonnegative_columns is None or full_quant else scan_columns,
+                usecols=None if full_header else scan_columns,
                 chunksize=chunk_size,
                 low_memory=False,
                 converters={"target_id": str},

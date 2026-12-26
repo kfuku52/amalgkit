@@ -11,6 +11,7 @@ from amalgkit.sanity import (
     SANITY_CHECK_NAMES,
     _build_sanity_summary_row,
     _validate_fastq_file,
+    _validate_merge_species_tables,
     _validate_nonempty_table,
     list_duplicates,
     parse_metadata,
@@ -103,14 +104,23 @@ class TestSanitySummaryRow:
 
 
 def test_merge_sanity_reports_bad_measurements_after_preview(tmp_path):
-    from amalgkit.sanity import _validate_merge_species_tables
-
     for metric, bad_value in [('eff_length', '-1'), ('est_counts', 'NA'), ('tpm', 'broken')]:
         path = tmp_path / f'A_{metric}.tsv'
         path.write_text('target_id\t0001\n' + ''.join(f'tx{i}\t1\n' for i in range(6)) + f'NA\t{bad_value}\n')
     issues = _validate_merge_species_tables('A', str(tmp_path), str(tmp_path / 'metadata.tsv'))
     assert len(issues) == 3
     assert all(issue['issue_type'] == 'invalid_content' and '0001' in issue['message'] for issue in issues)
+
+
+def test_merge_sanity_reports_extra_field_at_default_chunk_boundary(tmp_path):
+    for metric in ('eff_length', 'tpm'):
+        (tmp_path / f'A_{metric}.tsv').write_text('target_id\tR1\nNA\t1\n')
+    path = tmp_path / 'A_est_counts.tsv'
+    path.write_text('target_id\tR1\n' + ''.join(f'tx{i}\t1\n' for i in range(10_000)) + 'NA\t2\t3\n')
+
+    issues = _validate_merge_species_tables('A', str(tmp_path), str(tmp_path / 'metadata.tsv'))
+    assert [(issue['issue_type'], issue['path']) for issue in issues] == [('invalid_content', str(path))]
+    assert 'field' in issues[0]['message']
 
 
 def test_table_validator_scans_numeric_values_after_first_five_rows(tmp_path):

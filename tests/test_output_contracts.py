@@ -195,14 +195,19 @@ def test_duplicate_validation_remains_exact_after_spilling_to_disk(tmp_path, mon
     ('NA\t1\t1\t1\t1\t1', 'Failed to scan table: table contains more fields than its header.'),
     ('NA\t1\t1\t1\t1', ''),
 ])
-def test_spill_cleanup_error_preserves_table_diagnostic(tmp_path, monkeypatch, request, last_row, expected):
+@pytest.mark.parametrize('required,numeric_columns', [
+    (output_contracts.QUANT_ABUNDANCE_REQUIRED_COLUMNS, output_contracts.QUANT_ABUNDANCE_NUMERIC_COLUMNS),
+    (['target_id'], None),
+], ids=['quant', 'matrix'])
+def test_spill_cleanup_error_preserves_table_diagnostic(
+    tmp_path, monkeypatch, request, last_row, expected, required, numeric_columns,
+):
     path = tmp_path / 'table.tsv'
     path.write_text('target_id\tlength\teff_length\test_counts\ttpm\n0001\t1\t1\t1\t1\n' + last_row + '\n')
 
     def validate():
         return output_contracts.validate_nonempty_table(
-            str(path), output_contracts.QUANT_ABUNDANCE_REQUIRED_COLUMNS, 'table',
-            numeric_nonnegative_columns=output_contracts.QUANT_ABUNDANCE_NUMERIC_COLUMNS, chunk_size=1,
+            str(path), required, 'table', numeric_nonnegative_columns=numeric_columns, chunk_size=1,
         )
 
     assert validate() == expected
@@ -259,10 +264,31 @@ def test_run_info_reports_unreadable_file(tmp_path, monkeypatch):
     assert 'Failed to read quant run info JSON: read denied' == output_contracts.validate_quant_run_info_json(str(tmp_path / 'info.json'))
 
 
-def test_streamed_matrix_rejects_extra_field_after_preview(tmp_path):
+@pytest.mark.parametrize('chunk_size,rows', [
+    (1, 't1\t1\nt2\t2\t3\n'),
+    (2, 't1\t1\nt2\t2\t3\n'),
+    # Consecutive surplus integers can look like a default RangeIndex.
+    (2, 't1\t1\nt2\t2\n0\tt3\t3\n1\tt4\t4\n'),
+])
+def test_streamed_matrix_rejects_extra_field_after_preview(tmp_path, chunk_size, rows):
     path = tmp_path / 'counts.tsv'
-    path.write_text('target_id\tR1\nt1\t1\nt2\t2\t3\n')
+    path.write_text('target_id\tR1\n' + rows)
+    with pytest.raises(ValueError, match='field'):
+        output_contracts.read_count_matrix(str(path))
     error = output_contracts.validate_nonempty_table(
-        str(path), ['target_id'], 'count matrix', numeric_nonnegative_columns=None,
+        str(path), ['target_id'], 'count matrix', numeric_nonnegative_columns=None, chunk_size=chunk_size,
     )
-    assert error
+    assert 'count matrix' in error and 'field' in error
+
+
+def test_streamed_matrix_preserves_quoted_header_and_lexical_ids(tmp_path):
+    path = tmp_path / 'counts.tsv'
+    path.write_text(
+        '\n"run\t""A""\nB"\ttarget_id\t0001\tNA\n'
+        '1\t0001\t2\t3\n  \n1\t1\t2\t3\n1\tNA\t2\t3\n'
+        '1\t"a\t""b""\n\nc"\t2\t3\n',
+        encoding='utf-8-sig', newline='\r\n',
+    )
+    assert output_contracts.validate_nonempty_table(
+        str(path), ['target_id'], 'counts', numeric_nonnegative_columns=None, chunk_size=1,
+    ) == ''
