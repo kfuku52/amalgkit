@@ -110,6 +110,11 @@ amalgkit rerun --out_dir ./ --manifest none
 ## Operational Notes
 
 - `--redo yes` is the default so broken outputs can be overwritten.
+- After an interrupted `merge` or `finalize` rerun, recovery stops if it finds
+  an unexpected file or directory before installation (`prepared`). Stop other
+  writers and inspect the reported target and backup paths. Move the unexpected
+  item to a safe location outside the output directory and retry. Leave the
+  backup and journal in place.
 - `--download_dir` and `--download_lock_dir` are shared with download-heavy targets.
 - Use `--dry_run yes` before large cluster reruns.
 - Use `--include_warnings yes` when the goal is to regenerate warning-level missing summaries, not only failed core outputs.

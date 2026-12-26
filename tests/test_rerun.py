@@ -891,6 +891,71 @@ def test_commit_staged_paths_recovers_crash_after_original_is_backed_up(tmp_path
     _assert_no_transaction_dirs(tmp_path)
 
 
+@pytest.mark.parametrize('had_original', [False, True], ids=['new', 'backed-up'])
+@pytest.mark.parametrize('output', ['result', 'result/data.txt'], ids=['file', 'directory'])
+def test_prepared_recovery_preserves_later_conflict_before_restoring_anything(
+    tmp_path, monkeypatch, had_original, output,
+):
+    target = tmp_path / 'target'
+    stage = tmp_path / 'stage'
+    target.mkdir()
+    stage.mkdir()
+    paths = ['first.txt', 'result', 'last.txt']
+    for name in ['first.txt', 'last.txt']:
+        (target / name).write_text('old-' + name)
+        (stage / name).write_text('new-' + name)
+    if had_original:
+        (target / output).parent.mkdir(exist_ok=True)
+        (target / output).write_text('original')
+    (stage / output).parent.mkdir(exist_ok=True)
+    (stage / output).write_text('staged')
+
+    # Leave first.txt backed up and last.txt still in place.
+    with monkeypatch.context() as crash:
+        rerun_module, _ = _install_rename_crash(crash, rename_number=2 if had_original else 1)
+        with pytest.raises(_SimulatedCrash):
+            _commit_staged_paths(str(target), str(stage), paths)
+
+    backup, = tmp_path.glob(rerun_module.BACKUP_TEMP_PREFIX + '*')
+    journal = backup / rerun_module.TRANSACTION_MANIFEST_FILENAME
+    prepared = journal.read_bytes()
+    assert json.loads(prepared)['state'] == 'prepared'
+    (target / output).parent.mkdir(exist_ok=True)
+    (target / output).write_text('competing')
+
+    with pytest.raises(RuntimeError) as error:
+        rerun_module._recover_target_transactions(str(target))
+    assert str(target / 'result') in str(error.value)
+    assert str(backup / 'result' if had_original else backup) in str(error.value)
+    with pytest.raises(RuntimeError):
+        _commit_staged_paths(str(target), str(stage), paths)
+    assert journal.read_bytes() == prepared
+    assert not (target / 'first.txt').exists()
+    assert (backup / 'first.txt').read_text() == 'old-first.txt'
+    assert (target / 'last.txt').read_text() == 'old-last.txt'
+    assert (target / output).read_text() == 'competing'
+    assert (stage / output).read_text() == 'staged'
+    if had_original:
+        assert (backup / output).read_text() == 'original'
+
+    saved = tmp_path / 'saved'
+    saved.mkdir()
+    (target / 'result').rename(saved / 'result')
+    rerun_module._recover_target_transactions(str(target))
+    assert (target / 'first.txt').read_text() == 'old-first.txt'
+    assert (target / 'last.txt').read_text() == 'old-last.txt'
+    if had_original:
+        assert (target / output).read_text() == 'original'
+    else:
+        assert not (target / 'result').exists()
+    _assert_no_transaction_dirs(tmp_path)
+
+    _commit_staged_paths(str(target), str(stage), paths)
+    assert (target / output).read_text() == 'staged'
+    assert (saved / output).read_text() == 'competing'
+    _assert_no_transaction_dirs(tmp_path)
+
+
 def test_commit_staged_paths_recovers_crash_after_new_output_is_installed(tmp_path, monkeypatch):
     target_root = tmp_path / 'target'
     staged_root = tmp_path / 'stage'

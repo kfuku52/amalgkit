@@ -601,20 +601,28 @@ def _recover_interrupted_transaction(backup_root, expected_target_root):
 
     entries = payload['paths']
     for entry in entries:
-        if not entry['had_original']:
+        if state != 'prepared' and not entry['had_original']:
             continue
         rel_path = entry['path']
         target_path = safe_join_component(target_root, rel_path, label='rerun transaction path')
         backup_path = safe_join_component(backup_root, rel_path, label='rerun transaction path')
-        if state == 'installing' and not os.path.lexists(backup_path):
+        backup_exists = os.path.lexists(backup_path)
+        # Before installation, only an original still awaiting backup can occupy the target.
+        if state == 'prepared' and (not entry['had_original'] or backup_exists):
+            if os.path.lexists(target_path):
+                backup_to_inspect = backup_path if backup_exists else backup_root
+                raise RuntimeError(
+                    f'Unexpected output in prepared rerun transaction. Inspect target {target_path} '
+                    f'and backup {backup_to_inspect} before moving the unexpected output aside and retrying.'
+                )
+            continue
+        if state == 'installing' and not backup_exists:
             raise RuntimeError(
                 'Incomplete rerun transaction is missing its required backup: {}'.format(
                     backup_path
                 )
             )
-        if state in {'prepared', 'rolling_back'} and not (
-            os.path.lexists(backup_path) or os.path.lexists(target_path)
-        ):
+        if state in {'prepared', 'rolling_back'} and not (backup_exists or os.path.lexists(target_path)):
             raise RuntimeError(
                 'Incomplete rerun transaction cannot restore missing output: {}'.format(
                     target_path
