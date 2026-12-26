@@ -2,6 +2,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import tempfile
 import warnings
 from contextlib import contextmanager
@@ -10,7 +11,7 @@ import pandas
 from amalgkit.table_io import read_annotation_tsv
 
 from amalgkit.download_utils import acquire_exclusive_lock
-from amalgkit.output_utils import atomic_output_path, get_default_creation_mode
+from amalgkit.output_utils import _cleanup_temporary_output, atomic_output_path, get_default_creation_mode
 from amalgkit.runtime_utils import format_species_label as _format_genus_species_label
 
 
@@ -203,6 +204,7 @@ def staged_output_dir(target_dir, redo=False, prefix='amalgkit_stage_'):
     if os.path.lexists(target_dir) and (not redo):
         raise FileExistsError('Output already exists. Use --redo yes to overwrite: {}'.format(target_dir))
     stage_dir = tempfile.mkdtemp(prefix=prefix, dir=parent_dir if parent_dir != '' else None)
+    stage_stat = os.lstat(stage_dir)
     lock_path = os.path.join(
         parent_dir if parent_dir != '' else '.',
         '.{}.amalgkit-output.lock'.format(os.path.basename(target_dir)),
@@ -223,6 +225,8 @@ def staged_output_dir(target_dir, redo=False, prefix='amalgkit_stage_'):
                 raise ValueError('Refusing to replace symbolic-link output directory: {}'.format(target_dir))
             if os.path.lexists(target_dir) and (not redo):
                 raise FileExistsError('Output already exists. Use --redo yes to overwrite: {}'.format(target_dir))
+            if not stat.S_ISDIR(os.lstat(stage_dir).st_mode):
+                raise ValueError('Staged output is not a directory: {}'.format(stage_dir))
             target_mode = get_default_creation_mode(parent_dir, is_directory=True)
             if os.path.isdir(target_dir):
                 target_mode = os.stat(target_dir, follow_symlinks=False).st_mode & 0o777
@@ -252,11 +256,12 @@ def staged_output_dir(target_dir, redo=False, prefix='amalgkit_stage_'):
                 elif os.path.isdir(backup_path):
                     shutil.rmtree(backup_path)
                 backup_path = None
-    finally:
-        if (not committed) and os.path.isdir(stage_dir):
-            shutil.rmtree(stage_dir, ignore_errors=True)
+    except BaseException as exc:
         # An un-restored backup can be the only copy of the previous output.
         # It must survive failed rollback (including KeyboardInterrupt).
+        if not committed:
+            _cleanup_temporary_output(stage_dir, exc, owned_dir=stage_stat)
+        raise
 
 
 def copy_per_species_plots(per_species_dir, dst_plot_dir):

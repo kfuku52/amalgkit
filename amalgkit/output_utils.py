@@ -1,5 +1,7 @@
 import os
 import re
+import shutil
+import stat
 import tempfile
 import uuid
 from contextlib import contextmanager
@@ -27,11 +29,29 @@ def get_default_creation_mode(parent_dir, is_directory):
         os.remove(probe_path)
 
 
+def _cleanup_temporary_output(path, exc, *, owned_dir=None):
+    """Unlink failed outputs, recursing only into the original staging directory."""
+    try:
+        current = os.lstat(path)
+        if not stat.S_ISDIR(current.st_mode):
+            os.unlink(path)
+        elif owned_dir is not None and os.path.samestat(current, owned_dir):
+            shutil.rmtree(path)
+    except FileNotFoundError:
+        pass
+    except OSError as cleanup_exc:
+        exc.add_note('Temporary output cleanup failed for {}: {}'.format(path, cleanup_exc))
+
+
+def _reject_symlink_output_path(path):
+    if os.path.islink(path):
+        raise ValueError('Refusing to replace symbolic-link output path: {}'.format(path))
+
+
 @contextmanager
 def atomic_output_path(outpath, prefix='amalgkit_atomic_', suffix=None):
     absolute_outpath = os.path.abspath(outpath)
-    if os.path.lexists(absolute_outpath) and os.path.islink(absolute_outpath):
-        raise ValueError('Refusing to replace symbolic-link output path: {}'.format(absolute_outpath))
+    _reject_symlink_output_path(absolute_outpath)
     parent_dir = os.path.realpath(os.path.dirname(absolute_outpath))
     if parent_dir == '':
         parent_dir = '.'
@@ -46,18 +66,19 @@ def atomic_output_path(outpath, prefix='amalgkit_atomic_', suffix=None):
         tmp_suffix = os.path.splitext(real_outpath)[1]
     fd, tmp_path = tempfile.mkstemp(prefix=prefix, suffix=tmp_suffix, dir=parent_dir)
     os.close(fd)
-    committed = False
     try:
         output_mode = get_default_creation_mode(parent_dir, is_directory=False)
         if os.path.isfile(real_outpath):
             output_mode = os.stat(real_outpath, follow_symlinks=False).st_mode & 0o777
         yield tmp_path
+        if not stat.S_ISREG(os.lstat(tmp_path).st_mode):
+            raise ValueError('Temporary output is not a regular file: {}'.format(tmp_path))
+        _reject_symlink_output_path(real_outpath)
         os.chmod(tmp_path, output_mode)
         os.replace(tmp_path, real_outpath)
-        committed = True
-    finally:
-        if (not committed) and os.path.exists(tmp_path):
-            os.remove(tmp_path)
+    except BaseException as exc:
+        _cleanup_temporary_output(tmp_path, exc)
+        raise
 
 
 def atomic_write_dataframe(df, outpath, **to_csv_kwargs):

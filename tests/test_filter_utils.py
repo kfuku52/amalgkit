@@ -315,6 +315,126 @@ def test_atomic_output_can_replace_read_only_file_and_preserves_mode(tmp_path):
     assert os.stat(output_path).st_mode & 0o777 == 0o444
 
 
+@pytest.mark.parametrize('staged', [False, True], ids=['file', 'directory'])
+@pytest.mark.parametrize('dangling', [False, True])
+@pytest.mark.parametrize('writer_fails', [False, True])
+def test_output_removes_temporary_symlink_without_changing_target(tmp_path, staged, dangling, writer_fails):
+    def make_entry(root, content, mode):
+        if staged:
+            root.mkdir()
+        data = root / 'data' if staged else root
+        data.write_bytes(content)
+        root.chmod(mode)
+        return data
+
+    output = tmp_path / 'result'
+    external = tmp_path / 'external'
+    original = make_entry(output, b'original', 0o750)
+    if not dangling:
+        untouched = make_entry(external, b'untouched', 0o700)
+
+    context = staged_output_dir(output, redo=True) if staged else atomic_output_path(output)
+    error = RuntimeError('writer failed')
+    with pytest.raises(RuntimeError if writer_fails else ValueError) as caught:
+        with context as temporary:
+            if staged:
+                os.rmdir(temporary)
+            else:
+                os.unlink(temporary)
+            os.symlink(external, temporary, target_is_directory=staged)
+            if writer_fails:
+                raise error
+
+    if writer_fails:
+        assert caught.value is error
+    assert not os.path.lexists(temporary)
+    assert not output.is_symlink()
+    assert original.read_bytes() == b'original'
+    assert output.stat().st_mode & 0o777 == 0o750
+    if dangling:
+        assert not os.path.lexists(external)
+    else:
+        assert untouched.read_bytes() == b'untouched'
+        assert external.stat().st_mode & 0o777 == 0o700
+
+
+@pytest.mark.parametrize('dangling', [False, True])
+def test_atomic_output_rechecks_destination_symlink_after_write(tmp_path, dangling):
+    output = tmp_path / 'result'
+    external = tmp_path / 'external'
+    if not dangling:
+        external.write_bytes(b'original')
+    with pytest.raises(ValueError, match='symbolic-link output path'):
+        with atomic_output_path(output) as temporary:
+            Path(temporary).write_bytes(b'new')
+            output.symlink_to(external)
+    assert output.readlink() == external
+    assert not os.path.lexists(temporary)
+    if dangling:
+        assert not os.path.lexists(external)
+    else:
+        assert external.read_bytes() == b'original'
+
+
+@pytest.mark.parametrize('writer_fails', [False, True])
+def test_atomic_output_leaves_unexpected_directory_intact(tmp_path, writer_fails):
+    output = tmp_path / 'result'
+    output.write_bytes(b'original')
+    output.chmod(0o750)
+    error = RuntimeError('writer failed')
+    with pytest.raises(RuntimeError if writer_fails else ValueError) as caught:
+        with atomic_output_path(output) as temporary:
+            path = Path(temporary)
+            path.unlink()
+            path.mkdir()
+            (path / 'keep').write_bytes(b'untouched')
+            path.chmod(0o700)
+            if writer_fails:
+                raise error
+    if writer_fails:
+        assert caught.value is error
+    assert (path / 'keep').read_bytes() == b'untouched'
+    assert path.stat().st_mode & 0o777 == 0o700
+    assert output.read_bytes() == b'original'
+
+
+def test_staged_output_rejects_regular_file_before_backup(tmp_path):
+    output = tmp_path / 'result'
+    output.mkdir()
+    (output / 'old').write_bytes(b'original')
+    with pytest.raises(ValueError):
+        with staged_output_dir(output, redo=True) as temporary:
+            path = Path(temporary)
+            path.rmdir()
+            path.write_bytes(b'new')
+    assert (output / 'old').read_bytes() == b'original'
+    assert list(tmp_path.iterdir()) == [output]
+
+
+def test_staged_output_does_not_clean_up_another_directory_on_writer_error(tmp_path):
+    other = tmp_path / 'other'
+    other.mkdir()
+    (other / 'keep').write_bytes(b'untouched')
+    with pytest.raises(RuntimeError, match='writer failed'):
+        with staged_output_dir(tmp_path / 'result') as temporary:
+            Path(temporary).rmdir()
+            other.rename(temporary)
+            raise RuntimeError('writer failed')
+    assert Path(temporary, 'keep').read_bytes() == b'untouched'
+
+
+def test_output_allows_regular_file_replacement_and_internal_links(tmp_path):
+    output = tmp_path / 'result'
+    with staged_output_dir(output) as stage:
+        with atomic_output_path(Path(stage, 'data')) as temporary:
+            replacement = Path(stage, 'replacement')
+            replacement.write_bytes(b'new')
+            replacement.replace(temporary)
+        Path(stage, 'link').symlink_to('data')
+    assert (output / 'link').is_symlink()
+    assert (output / 'link').read_bytes() == b'new'
+
+
 def test_merge_metadata_by_run_rejects_duplicate_source_run_ids():
     source_df = pandas.DataFrame(
         {
