@@ -81,7 +81,20 @@ def sanitize_delimited_text_cell(value):
 
 def sanitize_dataframe_for_tsv(df):
     sanitized = df.copy()
-    text_columns = sanitized.select_dtypes(include=['object', 'string']).columns
-    for column in text_columns:
-        sanitized[column] = sanitized[column].map(sanitize_delimited_text_cell)
+    for position, dtype in enumerate(df.dtypes):
+        if dtype == 'category':
+            if not any(isinstance(label, str) for label in dtype.categories):
+                continue
+            labels = dtype.categories.to_series()
+            cleaned = labels.map(sanitize_delimited_text_cell)
+            if cleaned.equals(labels):
+                continue
+            # Recode labels that coincide after cleaning, keeping code -1 missing.
+            recoded = cleaned.astype('category').array
+            values = recoded.take(df.iloc[:, position].cat.codes, allow_fill=True)
+        elif dtype in ('object', 'string'):
+            values = df.iloc[:, position].map(sanitize_delimited_text_cell)
+        else:
+            continue
+        sanitized.isetitem(position, values)
     return sanitized
