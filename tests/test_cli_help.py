@@ -145,6 +145,28 @@ def test_log_alias_cannot_append_to_workspace_file(tmp_path, command, relative, 
     assert '--log_file' in out.stderr and label in out.stderr
 
 
+@pytest.mark.parametrize('command, relative, label', [
+    ('sanity', 'sanity/sanity_report.json', 'sanity_report.json'),
+    ('rerun', 'real/sanity/sanity_report.json', '--report'),
+    ('sanity', 'real/metadata/metadata.tsv', '--metadata'),
+])
+def test_log_file_protects_defaults_with_symlink_dotdot(tmp_path, command, relative, label):
+    nested = tmp_path / 'real' / 'nested'
+    nested.mkdir(parents=True)
+    alias = tmp_path / 'alias'
+    alias.symlink_to(nested, target_is_directory=True)
+    data = tmp_path / relative
+    data.parent.mkdir()
+    data.write_bytes(b'original\n')
+    out = run_cli('--log_file', str(data), command, '--out_dir', str(alias / '..'))
+
+    assert data.read_bytes() == b'original\n'
+    assert out.returncode == 1
+    assert out.stdout == ''
+    assert out.stderr.startswith('ERROR: Cannot configure logging: ')
+    assert '--log_file' in out.stderr and label in out.stderr
+
+
 def test_existing_log_still_records_invalid_workspace(tmp_path):
     log = tmp_path / 'events.jsonl'
     log.touch()
