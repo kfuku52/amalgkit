@@ -309,10 +309,11 @@ def _copy_rule_set_to_output(rule_set_name, path_rules):
         raise FileNotFoundError(
             'Bundled select_rules.tsv not found for rule set "{}".'.format(rule_set_name)
         )
+    rules = rules_file.read_bytes()
     print('Copying from {} to {}'.format(rules_file, path_rules))
     with atomic_output_path(path_rules, suffix='.tsv') as tmp_path:
         with open(tmp_path, mode='wb') as f:
-            f.write(rules_file.read_bytes())
+            f.write(rules)
     return path_rules
 
 
@@ -380,42 +381,27 @@ def extract_dataset(name, out_dir, overwrite=False, skip_file_types=None):
 
 
 def initialize_workspace(out_dir, overwrite=False, default_rule_set_name=DEFAULT_INIT_RULE_SET):
-    workspace_dirs = build_extracted_dirs(out_dir)
-    workspace_readme_path = write_workspace_template(
-        out_dir=out_dir,
-        filename=WORKSPACE_README_FILENAME,
-        text=WORKSPACE_README_TEXT,
-        label=WORKSPACE_README_FILENAME,
-        overwrite=overwrite,
+    return _initialize_workspace(out_dir, overwrite, default_rule_set_name, write_rules=ensure_rule_set)
+
+
+def _initialize_workspace(out_dir, overwrite, rule_set_name, *, write_rules):
+    templates = (
+        ('workspace_readme', WORKSPACE_README_FILENAME, WORKSPACE_README_TEXT),
+        ('species_tsv', SPECIES_TSV_FILENAME, INIT_TEMPLATE_TEXT['species_tsv']),
+        ('organ_terms_tsv', ORGAN_TERMS_TSV_FILENAME, INIT_TEMPLATE_TEXT['organ_terms_tsv']),
     )
-    species_tsv_path = write_workspace_template(
-        out_dir=out_dir,
-        filename=SPECIES_TSV_FILENAME,
-        text=INIT_TEMPLATE_TEXT['species_tsv'],
-        label='species.tsv',
-        overwrite=overwrite,
-    )
-    organ_terms_tsv_path = write_workspace_template(
-        out_dir=out_dir,
-        filename=ORGAN_TERMS_TSV_FILENAME,
-        text=INIT_TEMPLATE_TEXT['organ_terms_tsv'],
-        label='organ_terms.tsv',
-        overwrite=overwrite,
-    )
-    select_rules_path = ''
-    if default_rule_set_name not in [None, '']:
-        select_rules_path = ensure_rule_set(
-            rule_set_name=default_rule_set_name,
-            out_dir=out_dir,
-            overwrite=overwrite,
-        )
-    return {
-        'workspace_dirs': workspace_dirs,
-        'workspace_readme': workspace_readme_path,
-        'species_tsv': species_tsv_path,
-        'organ_terms_tsv': organ_terms_tsv_path,
-        'select_rules_tsv': select_rules_path,
-    }
+    for _, filename, _ in templates:
+        build_workspace_file_output_path(out_dir, filename, label=filename)
+
+    paths = {'workspace_dirs': build_extracted_dirs(out_dir)}
+    # Handle rules first so a missing or unreadable source cannot leave partial templates.
+    rules_path = ''
+    if rule_set_name not in (None, ''):
+        rules_path = write_rules(rule_set_name, out_dir, overwrite=overwrite)
+    for key, filename, text in templates:
+        paths[key] = write_workspace_template(out_dir, filename, text, label=filename, overwrite=overwrite)
+    paths['select_rules_tsv'] = rules_path
+    return paths
 
 
 def dataset_main(args):
@@ -442,14 +428,7 @@ def dataset_main(args):
 
     if args.name is not None:
         print(f'Extracting dataset "{args.name}" to: {args.out_dir}')
-        if args.name == 'init':
-            default_rule_set_name = None if args.rule_set is not None else DEFAULT_INIT_RULE_SET
-            init_paths = initialize_workspace(
-                out_dir=args.out_dir,
-                overwrite=args.overwrite,
-                default_rule_set_name=default_rule_set_name,
-            )
-        else:
+        if args.name != 'init':
             dataset_paths = extract_dataset(
                 name=args.name,
                 out_dir=args.out_dir,
@@ -459,6 +438,15 @@ def dataset_main(args):
 
     if args.rule_set is not None:
         print(f'Exporting rule set "{args.rule_set}" to: {args.out_dir}')
+    if args.name == 'init':
+        if args.rule_set is None:
+            init_paths = initialize_workspace(
+                args.out_dir, overwrite=args.overwrite, default_rule_set_name=DEFAULT_INIT_RULE_SET,
+            )
+        else:
+            init_paths = _initialize_workspace(args.out_dir, args.overwrite, args.rule_set, write_rules=export_rule_set)
+            rules_path = init_paths['select_rules_tsv']
+    elif args.rule_set is not None:
         rules_path = export_rule_set(
             rule_set_name=args.rule_set,
             out_dir=args.out_dir,
@@ -482,7 +470,7 @@ def dataset_main(args):
         print(f'  Workspace README: {init_paths["workspace_readme"]}')
         print(f'  species TSV:      {init_paths["species_tsv"]}')
         print(f'  organ terms TSV:  {init_paths["organ_terms_tsv"]}')
-        if init_paths['select_rules_tsv'] != '':
+        if rules_path is None and init_paths['select_rules_tsv'] != '':
             print(f'  Select rules:     {init_paths["select_rules_tsv"]}')
     if rules_path is not None:
         print(f'  Exported rules:   {rules_path}')
