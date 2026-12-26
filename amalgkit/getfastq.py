@@ -685,25 +685,29 @@ def concat_fastq_files_for_subext(
 ):
     infiles = [run_id + subext + inext for run_id in run_ids]
     infile_paths = []
-    if os.path.exists(outfile_path):
-        if not os.path.isfile(outfile_path):
-            raise IsADirectoryError('Concatenation output path exists but is not a file: {}'.format(outfile_path))
-        os.remove(outfile_path)
+    # Check aliases against the same normalized destination that atomic_output_path replaces.
+    outfile_path = os.path.abspath(outfile_path)
+    output_exists = os.path.exists(outfile_path)
+    if output_exists and not os.path.isfile(outfile_path):
+        raise IsADirectoryError('Concatenation output path exists but is not a file: {}'.format(outfile_path))
     for infile in infiles:
         infile_path = os.path.join(output_dir, infile)
-        if os.path.exists(infile_path) and (not os.path.isfile(infile_path)):
-            raise IsADirectoryError('Concatenation input path exists but is not a file: {}'.format(infile_path))
         if not os.path.exists(infile_path):
             raise FileNotFoundError('Dumped fastq not found: ' + infile_path)
+        if not os.path.isfile(infile_path):
+            raise IsADirectoryError('Concatenation input path exists but is not a file: {}'.format(infile_path))
+        if output_exists and len(infiles) > 1 and os.path.samefile(outfile_path, infile_path):
+            raise ValueError('Concatenation output path refers to an input file: {}'.format(infile_path))
         print('Concatenated file:', infile_path, flush=True)
         infile_paths.append(infile_path)
-    if not concatenate_files_with_system_cat(
-        infile_paths,
-        outfile_path,
-        timeout_seconds=timeout_seconds,
-    ):
-        for infile_path in infile_paths:
-            append_file_binary(infile_path, outfile_path)
+    with atomic_output_path(outfile_path) as tmp_path:
+        if not concatenate_files_with_system_cat(
+            infile_paths,
+            tmp_path,
+            timeout_seconds=timeout_seconds,
+        ):
+            for infile_path in infile_paths:
+                append_file_binary(infile_path, tmp_path)
     print('')
 
 

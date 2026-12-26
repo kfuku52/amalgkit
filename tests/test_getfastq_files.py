@@ -16,6 +16,7 @@ from amalgkit.getfastq import (
     get_layout,
     detect_concat_input_files,
     concat_fastq,
+    concat_fastq_files_for_subext,
     remove_experiment_without_run,
     filter_getfastq_eligible_metadata,
     check_metadata_validity,
@@ -176,6 +177,97 @@ class TestGetLayout:
 # ---------------------------------------------------------------------------
 # concat_fastq
 # ---------------------------------------------------------------------------
+
+class TestConcatFastqFilesForSubext:
+    @pytest.fixture
+    def inputs(self, tmp_path):
+        files = {'a.bin': b'\x00A', 'b.bin': b'B\xff'}
+        for name, data in files.items():
+            (tmp_path / name).write_bytes(data)
+        return files
+
+    def _contents(self, tmp_path):
+        return {path.name: path.read_bytes() for path in tmp_path.iterdir()}
+
+    def test_missing_input_preserves_output(self, tmp_path):
+        (tmp_path / 'a.bin').write_bytes(b'first')
+        output = tmp_path / 'out.bin'
+        output.write_bytes(b'previous')
+
+        with pytest.raises(FileNotFoundError, match='Dumped fastq not found'):
+            concat_fastq_files_for_subext(['a', 'missing'], '', '.bin', tmp_path, output)
+
+        assert self._contents(tmp_path) == {'a.bin': b'first', 'out.bin': b'previous'}
+
+    @pytest.mark.parametrize('existing', [True, False])
+    def test_partial_python_write_is_discarded(self, tmp_path, inputs, monkeypatch, existing):
+        output = tmp_path / 'out.bin'
+        expected = inputs.copy()
+        if existing:
+            output.write_bytes(b'previous')
+            expected[output.name] = b'previous'
+
+        def fail_append(src_path, dst_path):
+            with open(dst_path, 'ab') as handle:
+                handle.write(b'partial')
+            raise OSError('write failed')
+
+        monkeypatch.setattr('amalgkit.getfastq.shutil.which', lambda name: None)
+        monkeypatch.setattr('amalgkit.getfastq.append_file_binary', fail_append)
+        with pytest.raises(OSError, match='write failed'):
+            concat_fastq_files_for_subext(['b', 'a'], '', '.bin', tmp_path, output)
+
+        assert self._contents(tmp_path) == expected
+
+    @pytest.mark.parametrize('alias', ['direct', 'hardlink', 'normalized'])
+    def test_rejects_output_aliasing_an_input(self, tmp_path, inputs, alias):
+        output = tmp_path / 'a.bin'
+        expected = inputs.copy()
+        if alias == 'hardlink':
+            output = tmp_path / 'out.bin'
+            output.hardlink_to(tmp_path / 'a.bin')
+            expected[output.name] = inputs['a.bin']
+        elif alias == 'normalized':
+            output = tmp_path / 'absent' / '..' / 'a.bin'
+
+        with pytest.raises(ValueError, match='Concatenation output'):
+            concat_fastq_files_for_subext(['b', 'a'], '', '.bin', tmp_path, output)
+
+        assert self._contents(tmp_path) == expected
+        if alias == 'hardlink':
+            assert output.samefile(tmp_path / 'a.bin')
+
+    def test_cat_timeout_preserves_output(self, tmp_path, inputs, monkeypatch):
+        output = tmp_path / 'out.bin'
+        output.write_bytes(b'previous')
+
+        def timeout_cat(command, stdout, stderr, timeout):
+            stdout.write(b'partial')
+            raise subprocess.TimeoutExpired(command, timeout)
+
+        monkeypatch.setattr('amalgkit.getfastq.shutil.which', lambda name: '/bin/cat')
+        monkeypatch.setattr('amalgkit.getfastq.subprocess.run', timeout_cat)
+        with pytest.raises(TimeoutError, match='Command timed out after 17 sec'):
+            concat_fastq_files_for_subext(['b', 'a'], '', '.bin', tmp_path, output, timeout_seconds=17)
+
+        assert self._contents(tmp_path) == {**inputs, 'out.bin': b'previous'}
+
+    def test_failed_cat_falls_back_in_order_and_preserves_mode(self, tmp_path, inputs, monkeypatch):
+        output = tmp_path / 'out.bin'
+        output.write_bytes(b'previous')
+        output.chmod(0o640)
+
+        def failed_cat(command, stdout, stderr, timeout):
+            stdout.write(b'partial')
+            return subprocess.CompletedProcess(command, 1, stderr=b'cat failed')
+
+        monkeypatch.setattr('amalgkit.getfastq.shutil.which', lambda name: '/bin/cat')
+        monkeypatch.setattr('amalgkit.getfastq.subprocess.run', failed_cat)
+        concat_fastq_files_for_subext(['b', 'a'], '', '.bin', tmp_path, output)
+
+        assert self._contents(tmp_path) == {**inputs, 'out.bin': b'B\xff\x00A'}
+        assert output.stat().st_mode & 0o777 == 0o640
+
 
 class TestConcatFastq:
     def _metadata_single(self, runs):
