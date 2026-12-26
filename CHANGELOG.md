@@ -7,6 +7,9 @@ than the Releases page for those changes.
 
 ### Unreleased
 
+- Use the default tool or dependency probe timeout when a positive integer
+  is too large to convert to a float. Zero and all negative integers disable
+  the timeout.
 - Show the correct command banner and tool list when using `--log_file` or
   `--log_level`. If the log file cannot be opened, report the error and exit
   before the command starts. Keep the active logging configuration if setup

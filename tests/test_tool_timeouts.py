@@ -70,6 +70,16 @@ def test_tool_resolvers_preserve_default_and_honor_override(resolver, default_se
     assert resolver(SimpleNamespace(tool_timeout_seconds=123)) == 123.0
 
 
+def test_parsed_timeout_integers_outside_float_range():
+    huge = 10**400
+    args = build_main_parser().parse_args([
+        'quant', '--tool_timeout_seconds', str(huge),
+        '--dependency_probe_timeout_seconds', str(-huge),
+    ])
+    assert resolve_quant_tool_timeout_seconds(args) == QUANT_TOOL_TIMEOUT_SECONDS
+    assert resolve_dependency_probe_timeout_seconds(args) is None
+
+
 def test_probe_resolvers_default_and_override():
     for resolver in (resolve_dependency_probe_timeout_seconds,
                      resolve_getfastq_dependency_probe_timeout_seconds):

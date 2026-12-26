@@ -36,9 +36,11 @@ def resolve_timeout_seconds(args, attribute_name, default_seconds):
     raw_value = None if args is None else getattr(args, attribute_name, None)
     if raw_value is None:
         return default_value
+    if isinstance(raw_value, int) and raw_value <= 0:
+        return None
     try:
         timeout_seconds = float(raw_value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default_value
     if not math.isfinite(timeout_seconds):
         return default_value
