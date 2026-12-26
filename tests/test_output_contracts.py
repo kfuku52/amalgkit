@@ -189,6 +189,42 @@ def test_duplicate_validation_remains_exact_after_spilling_to_disk(tmp_path, mon
         assert 'duplicate target_id values: 0001' in error
 
 
+@pytest.mark.parametrize('last_row,expected', [
+    ('0001\t1\t1\t1\t1', 'table contains duplicate target_id values: 0001.'),
+    ('NA\t1\t1\t1\t-1', 'table contains negative values in "tpm".'),
+    ('NA\t1\t1\t1\t1\t1', 'Failed to scan table: table contains more fields than its header.'),
+    ('NA\t1\t1\t1\t1', ''),
+])
+def test_spill_cleanup_error_preserves_table_diagnostic(tmp_path, monkeypatch, request, last_row, expected):
+    path = tmp_path / 'table.tsv'
+    path.write_text('target_id\tlength\teff_length\test_counts\ttpm\n0001\t1\t1\t1\t1\n' + last_row + '\n')
+
+    def validate():
+        return output_contracts.validate_nonempty_table(
+            str(path), output_contracts.QUANT_ABUNDANCE_REQUIRED_COLUMNS, 'table',
+            numeric_nonnegative_columns=output_contracts.QUANT_ABUNDANCE_NUMERIC_COLUMNS, chunk_size=1,
+        )
+
+    assert validate() == expected
+
+    def fail_cleanup():
+        raise PermissionError('injected removal error')
+
+    class FailingCleanupTracker(TargetIdTracker):
+        def _spill(self):
+            super()._spill()
+            request.addfinalizer(self._scratch.cleanup)
+            monkeypatch.setattr(self._scratch, 'cleanup', fail_cleanup)
+
+    tracker = FailingCleanupTracker(memory_limit=0)
+    monkeypatch.setattr(output_contracts, 'TargetIdTracker', lambda: tracker)
+    error = validate()
+    assert error.startswith(expected or 'Failed to scan table:')
+    assert 'injected removal error' in error
+    assert tracker._scratch.name in error
+    assert os.path.isfile(os.path.join(tracker._scratch.name, 'ids.sqlite3'))
+
+
 def test_identifier_reader_preserves_na_ids_without_changing_numeric_na(tmp_path):
     path = tmp_path / 'counts.tsv'
     path.write_text('target_id\tR1\n0001\t1\nNA\tNA\n', encoding='utf-8')

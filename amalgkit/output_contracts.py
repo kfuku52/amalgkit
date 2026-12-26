@@ -207,6 +207,10 @@ def _quant_chunks(path: str, context: str, chunk_size: int) -> Generator[pandas.
             yield parse(lines)
 
 
+class _TableValidationError(Exception):
+    """Carry a validation message through cleanup so it can receive exception notes."""
+
+
 def validate_nonempty_table(
     path: str,
     required_columns: Sequence[str],
@@ -278,17 +282,16 @@ def validate_nonempty_table(
                     chunk, (), context, require_data_rows=False, numeric_nonnegative_columns=numeric_columns
                 )
                 if error:
-                    return error
+                    raise _TableValidationError(error)
                 if "target_id" in chunk.columns:
                     target_ids = chunk["target_id"].fillna("").astype(str).str.strip()
                     duplicate_target_ids = seen_target_ids.add(target_ids.tolist())
                     if duplicate_target_ids:
-                        return "{} contains duplicate target_id values: {}.".format(
-                            context,
-                            ", ".join(sorted(duplicate_target_ids)[:5]),
-                        )
+                        duplicates = ", ".join(sorted(duplicate_target_ids)[:5])
+                        raise _TableValidationError(f"{context} contains duplicate target_id values: {duplicates}.")
     except Exception as exc:
-        return f"Failed to scan {context}: {exc}"
+        message = str(exc) if isinstance(exc, _TableValidationError) else f"Failed to scan {context}: {exc}"
+        return "\n".join([message, *getattr(exc, "__notes__", ())])
 
     if require_data_rows and not saw_data_row:
         return f"{context} did not contain any data rows."

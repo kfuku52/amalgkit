@@ -1,6 +1,8 @@
 """Exact identifier inventories across memory and SQL batch boundaries."""
 
 import os
+import sqlite3
+from functools import partial
 
 import pytest
 
@@ -48,3 +50,46 @@ def test_spilled_inventory_is_removed_after_success_or_failure(raise_error):
         assert raise_error and str(exc) == 'controlled failure'
     assert scratch is not None
     assert not os.path.exists(scratch)
+
+
+@pytest.mark.parametrize('scan_error_type,close_error_type', [
+    (None, sqlite3.OperationalError),
+    (ValueError, sqlite3.OperationalError),
+    (KeyboardInterrupt, sqlite3.OperationalError),
+    (None, KeyboardInterrupt),
+])
+@pytest.mark.parametrize('cleanup_fails', [False, True])
+def test_spill_close_failure_still_attempts_cleanup_and_keeps_primary(
+    monkeypatch, request, scan_error_type, close_error_type, cleanup_fails,
+):
+    close_error = close_error_type('injected close error')
+    scan_error = scan_error_type('bad row') if scan_error_type else None
+
+    class FailingConnection(sqlite3.Connection):
+        def close(self):
+            super().close()
+            raise close_error
+
+    def fail_cleanup():
+        raise PermissionError('injected removal error')
+
+    monkeypatch.setattr(sqlite3, 'connect', partial(sqlite3.connect, factory=FailingConnection))
+    primary = scan_error if scan_error is not None else close_error
+    with pytest.raises(type(primary)) as caught, TargetIdTracker(memory_limit=0) as tracker:
+        tracker.add(['0001'])
+        scratch = tracker._scratch
+        request.addfinalizer(scratch.cleanup)
+        assert os.path.isfile(os.path.join(scratch.name, 'ids.sqlite3'))
+        if cleanup_fails:
+            monkeypatch.setattr(scratch, 'cleanup', fail_cleanup)
+        if scan_error is not None:
+            raise scan_error
+
+    assert caught.value is primary
+    assert str(primary) == ('bad row' if scan_error is not None else 'injected close error')
+    assert os.path.exists(scratch.name) is cleanup_fails
+    notes = getattr(primary, '__notes__', ())
+    if scan_error is not None:
+        assert any('SQLite' in note and 'injected close error' in note for note in notes)
+    if cleanup_fails:
+        assert any(scratch.name in note and 'injected removal error' in note for note in notes)

@@ -31,10 +31,28 @@ class TargetIdTracker:
         exc: BaseException | None,
         tb: TracebackType | None,
     ) -> None:
-        if self._db is not None:
-            self._db.close()
-        if self._scratch is not None:
-            self._scratch.cleanup()
+        if self._scratch is None:
+            return
+        try:
+            if self._db is not None:
+                self._db.close()
+        except BaseException as close_error:
+            action = f"Failed to close SQLite target ID inventory in {self._scratch.name}"
+            if exc is None or not isinstance(close_error, Exception):
+                # Keep this failure primary if directory cleanup also fails.
+                exc = close_error
+                exc.add_note(action)
+                raise
+            exc.add_note(f"{action}: {close_error}")
+        finally:
+            try:
+                self._scratch.cleanup()
+            except Exception as cleanup_error:
+                action = f"Failed to remove target ID scratch directory {self._scratch.name}"
+                if exc is None:
+                    cleanup_error.add_note(action)
+                    raise
+                exc.add_note(f"{action}: {cleanup_error}")
 
     def _spill(self) -> None:
         self._scratch = tempfile.TemporaryDirectory(prefix="amalgkit-ids-")
