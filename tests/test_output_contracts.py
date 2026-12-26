@@ -9,6 +9,63 @@ from amalgkit.identifier_validation import TargetIdTracker
 from amalgkit.table_io import read_identifier_tsv
 
 
+@pytest.fixture(params=['target_id', 'length', 'eff_length', 'est_counts', 'tpm'])
+def ambiguous_abundance(tmp_path, request):
+    path = tmp_path / 'R1_abundance.tsv'
+    path.write_text(
+        f'target_id\tlength\teff_length\test_counts\ttpm\t"{request.param}"\n'
+        '0001\t1000\t900\t4.5\t750000\t999\n'
+        'NA\t1000\t900\t1.5\t250000\t888\n',
+        encoding='utf-8',
+    )
+    return path, request.param
+
+
+def test_quant_validator_rejects_duplicate_headers(ambiguous_abundance):
+    path, column = ambiguous_abundance
+    (path.parent / 'R1_run_info.json').write_text('{"p_pseudoaligned": 90}', encoding='utf-8')
+
+    valid, error = output_contracts.validate_quant_output_files('R1', str(path.parent))
+
+    assert not valid
+    assert 'quant abundance table' in error and str(path) in error
+    assert 'duplicate' in error and column in error
+
+
+def test_quant_reader_rejects_duplicate_headers(ambiguous_abundance):
+    path, column = ambiguous_abundance
+    context = f'quant output for R1 ({path})'
+    values = ['est_counts'] if column == 'target_id' else [column]
+
+    with pytest.raises(ValueError) as exc:
+        output_contracts.read_quant_abundance(str(path), values, context)
+
+    assert context in str(exc.value)
+    assert 'duplicate' in str(exc.value) and column in str(exc.value)
+
+
+def test_quant_reader_accepts_partial_table_with_extra_columns(tmp_path):
+    path = tmp_path / 'R1_abundance.tsv'
+    path.write_text(
+        '\ufeff\n"target_id"\tnote\test_counts\tnote\n0001\ta\t4.5\tb\nNA\tc\t1.5\td\n',
+        encoding='utf-8',
+    )
+    frame = output_contracts.read_quant_abundance(str(path), ['est_counts'], 'quant output for R1')
+    assert frame.to_dict('list') == {'target_id': ['0001', 'NA'], 'est_counts': [4.5, 1.5]}
+
+
+def test_quant_validator_ignores_unrequested_headers(tmp_path):
+    path = tmp_path / 'R1_abundance.tsv'
+    path.write_text(
+        'target_id\tlength\teff_length\test_counts\ttpm\test_counts.1\tnote\tnote\n'
+        '0001\t1000\t900\t4.5\t1000000\t7\ta\tb\n',
+        encoding='utf-8',
+    )
+    (tmp_path / 'R1_run_info.json').write_text('{"p_pseudoaligned": 90}', encoding='utf-8')
+
+    assert output_contracts.validate_quant_output_files('R1', str(tmp_path)) == (True, '')
+
+
 def test_quant_validator_detects_cross_chunk_duplicate(tmp_path):
     run_id = "SRR001"
     target_ids = ["tx{}".format(index) for index in range(10_001)]

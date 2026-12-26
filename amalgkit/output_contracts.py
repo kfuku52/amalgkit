@@ -75,6 +75,13 @@ def _validate_nonnegative_columns(frame: pandas.DataFrame, columns: Iterable[str
     return ""
 
 
+def _check_quant_columns(header: Sequence[str], columns: Sequence[str]) -> None:
+    # pandas renames duplicate headers before usecols selects the first match.
+    duplicates = [column for column in columns if header.count(column) > 1]
+    if duplicates:
+        raise ValueError(f"duplicate column names: {', '.join(duplicates)}.")
+
+
 def read_quant_abundance(
     path: str,
     value_columns: Sequence[str],
@@ -86,6 +93,8 @@ def read_quant_abundance(
     """Read quant columns and check IDs against a validated first table if supplied."""
     columns = ["target_id", *value_columns]
     try:
+        header = _read_table_header(path).iloc[0].tolist()
+        _check_quant_columns(header, columns)
         frame = read_identifier_tsv(path, identifier_columns=("target_id",), usecols=columns)
     except Exception as exc:
         raise ValueError(f"Failed to read {context}: {exc}") from exc
@@ -173,6 +182,8 @@ def validate_nonempty_table(
         header = preview.iloc[0].tolist()
         if numeric_nonnegative_columns is None:
             _check_matrix_columns(header, context)
+        elif set(QUANT_ABUNDANCE_REQUIRED_COLUMNS).issubset(required_columns):
+            _check_quant_columns(header, QUANT_ABUNDANCE_REQUIRED_COLUMNS)
     except Exception as exc:
         return f"Failed to read {context}: {exc}"
 
@@ -284,7 +295,7 @@ def validate_quant_output_files(sra_id: str, output_dir: str) -> tuple[bool, str
     error = validate_nonempty_table(
         abundance_path,
         required_columns=QUANT_ABUNDANCE_REQUIRED_COLUMNS,
-        context="quant abundance table",
+        context=f"quant abundance table {abundance_path}",
         numeric_nonnegative_columns=QUANT_ABUNDANCE_NUMERIC_COLUMNS,
     )
     if error:

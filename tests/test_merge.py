@@ -364,14 +364,17 @@ def test_merge_species_quant_tables_single_pass_reads(tmp_path, monkeypatch):
     merge_dir = tmp_path / 'merge'
     (quant_dir / 'SRR001').mkdir(parents=True)
     (quant_dir / 'SRR002').mkdir(parents=True)
+    read_calls = {}
     for run, base in [('SRR001', 1.0), ('SRR002', 10.0)]:
+        path = quant_dir / run / f'{run}_abundance.tsv'
+        read_calls[path] = []
         pandas.DataFrame({
             'target_id': ['tx1', 'tx2'],
             'length': 100.0,
             'eff_length': [base + 0.1, base + 0.2],
             'est_counts': [base + 0.3, base + 0.4],
             'tpm': [base + 0.5, base + 0.6],
-        }).to_csv(quant_dir / run / f'{run}_abundance.tsv', sep='\t', index=False)
+        }).to_csv(path, sep='\t', index=False)
 
     write_run_info_for_quant_tables(quant_dir)
     metadata = Metadata.from_DataFrame(pandas.DataFrame({
@@ -381,21 +384,24 @@ def test_merge_species_quant_tables_single_pass_reads(tmp_path, monkeypatch):
     }))
 
     original_read_csv = pandas.read_csv
-    read_calls = {'n': 0}
-    usecols_calls = []
 
     def counting_read_csv(path, *args, **kwargs):
         if str(path).endswith('_abundance.tsv'):
-            read_calls['n'] += 1
-            usecols_calls.append(tuple(kwargs.get('usecols', [])))
+            read_calls[pathlib.Path(path)].append(kwargs)
         return original_read_csv(path, *args, **kwargs)
 
     monkeypatch.setattr('amalgkit.merge.pandas.read_csv', counting_read_csv)
     n = merge_species_quant_tables('Species A', metadata, str(quant_dir), str(merge_dir))
     assert n == 2
-    assert read_calls['n'] == 2
-    assert usecols_calls[0] == ('target_id', 'length', 'eff_length', 'est_counts', 'tpm')
-    assert usecols_calls[1] == ('target_id', 'length', 'eff_length', 'est_counts', 'tpm')
+    for calls in read_calls.values():
+        assert len(calls) == 2
+        preview, data = calls
+        assert preview['sep'] == '\t'
+        assert preview['header'] is None
+        assert preview['nrows'] == 1
+        assert preview.get('usecols') is None
+        assert data.get('nrows') is None
+        assert tuple(data['usecols']) == ('target_id', 'length', 'eff_length', 'est_counts', 'tpm')
     assert (merge_dir / 'Species_A' / 'Species_A_eff_length.tsv').exists()
     assert (merge_dir / 'Species_A' / 'Species_A_est_counts.tsv').exists()
     assert (merge_dir / 'Species_A' / 'Species_A_tpm.tsv').exists()
@@ -522,6 +528,29 @@ def test_merge_species_quant_tables_checks_later_table(tmp_path, second_ids, sec
 
     with pytest.raises(ValueError, match=error):
         merge_species_quant_tables('Species A', metadata, str(quant_dir), str(merge_dir))
+
+
+def test_merge_species_quant_tables_rejects_duplicate_measurement_header(tmp_path):
+    quant_dir = tmp_path / 'quant'
+    merge_dir = tmp_path / 'merge'
+    path = quant_dir / 'SRR001' / 'SRR001_abundance.tsv'
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        'target_id\tlength\teff_length\test_counts\ttpm\test_counts\n'
+        'tx1\t1000\t900\t4.5\t750000\t99\n'
+        'tx2\t1000\t900\t1.5\t250000\t42\n',
+        encoding='utf-8',
+    )
+    write_run_info_for_quant_tables(quant_dir)
+    metadata = Metadata.from_DataFrame(pandas.DataFrame({
+        'run': ['SRR001'], 'scientific_name': ['Species A'], 'exclusion': ['no'],
+    }))
+
+    with pytest.raises(ValueError, match=r'run SRR001.*duplicate.*est_counts') as exc:
+        merge_species_quant_tables('Species A', metadata, str(quant_dir), str(merge_dir))
+
+    assert str(path) in str(exc.value)
+    assert not list(merge_dir.rglob('*.tsv'))
 
 
 def test_merge_species_quant_tables_reports_run_when_required_column_missing(tmp_path):
