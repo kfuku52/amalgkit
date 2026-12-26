@@ -17,7 +17,7 @@ metadata snapshot and downstream handoff.
 
 ## Basic Use
 
-Use inferred metadata from `out_dir/metadata/metadata.tsv`:
+By default, `merge` uses [inferred metadata](./Metadata-and-normalization#which-metadata-is-read).
 
 ```bash
 amalgkit merge --out_dir ./

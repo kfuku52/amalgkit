@@ -67,6 +67,10 @@ requires the full matrix. `output_contracts.py` is the source of truth for
 cross-command schemas. Avoid adding a second validator to a producer or to
 `sanity`.
 
+Use `metadata_utils.read_metadata_tsv` for metadata tables and GSA snapshots.
+It preserves lexical IDs, rejects duplicate `run` or `scientific_name` headers
+before pandas can rename them, and rejects implicit indexes from extra fields.
+
 Merge checks one header record for duplicate required names before pandas can
 rename them. It reads the selected columns in one data pass per input and
 applies the same ID and numeric checks as the streaming validator.

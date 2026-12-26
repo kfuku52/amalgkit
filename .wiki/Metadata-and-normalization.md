@@ -5,13 +5,25 @@ metadata throughout a workflow; a metadata path is part of the analysis input.
 
 ## Which metadata is read?
 
-An explicit `--metadata PATH` takes precedence over inference.
+An explicit `--metadata PATH` selects that file even when a measured GSA
+snapshot exists.
 
 | Command | With `--metadata inferred` |
 | --- | --- |
-| `getfastq`, `quant`, `merge` | `out_dir/metadata/metadata.tsv` |
+| `getfastq` (without `--id` or `--id_list`) | `out_dir/metadata/metadata.tsv` |
+| `quant`, `merge` | A verified [GSA snapshot](./GSA-native-inputs#unknown-read-counts-and-selection) at `out_dir/getfastq/metadata.tsv` takes precedence over the source table at `out_dir/metadata/metadata.tsv` |
 | `cstmm` | `dir_count/metadata.tsv`, normally `out_dir/merge/metadata.tsv` |
 | `wsfilter`, `csfilter`, `finalize` | Last successful filter recorded in `out_dir/filter_metadata_state.json`; otherwise the selected input directory's `metadata.tsv` |
+
+With inferred metadata, `quant` and `merge` read the source table if
+`out_dir/getfastq/gsa_metadata_state.json` is absent or the source fingerprint
+has changed. If the fingerprint matches, a missing, altered or malformed
+snapshot stops the command. Even with an explicit path, both commands stop
+if GSA selection is still pending for any eligible run.
+
+When editing a TSV, avoid duplicate `run` or `scientific_name` headers and
+remove extra fields, including trailing tabs that make rows wider than the
+header. Keep IDs as text so `0001`, `1` and `NA` stay distinct.
 
 For filters and finalization, `--input_dir inferred` chooses `out_dir/cstmm`
 if present, otherwise `out_dir/merge`. When the state file is absent or invalid,

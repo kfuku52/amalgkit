@@ -11,6 +11,8 @@ than the Releases page for those changes.
   `--log_level`. If the log file cannot be opened, report the error and exit
   before the command starts. Keep the active logging configuration if setup
   of replacement handlers fails.
+- Keep JSONL diagnostics on one line even when paths contain non-UTF-8
+  bytes or messages contain Unicode line separators.
 - Use the shared URL redactor for argument errors from the main parser and
   its subcommands. Redact credentials, queries and fragments even when a
   URL contains an apostrophe.
@@ -19,6 +21,9 @@ than the Releases page for those changes.
   columns in one pass per input.
 - Reject implicit row indexes in `merge`. Check standard five-column abundance
   TSVs for surplus fields, even at chunk boundaries in `quant` and `sanity`.
+- Reject duplicate `run` or `scientific_name` headers and rows wider than the
+  header in metadata TSVs and measured GSA snapshots. Preserve IDs such as
+  `0001` and `NA` as text.
 - Check temporary entry types before `chmod` in atomic file writes and staged
   directory updates. If a symlink has replaced the temporary file or
   directory, remove the link without following it.
@@ -46,6 +51,10 @@ than the Releases page for those changes.
   report is unreadable or invalid, warn and skip only the comparison.
 - Prevent the `rerun` manifest and runtime log from overwriting each other,
   the report or the metadata, even during a dry run.
+- Reject malformed `sanity` reports before `rerun` builds a plan or writes its
+  manifest or runtime log. Invalid transaction journals halt recovery and leave
+  backups intact. Both checks reject duplicate JSON keys and constants such
+  as `NaN`.
 - If a `merge` or `finalize` rerun stops before installation, recovery halts
   on unexpected outputs and leaves the backups intact.
 - Reject local documentation links that lead outside the project. Block
