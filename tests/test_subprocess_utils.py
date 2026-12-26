@@ -109,6 +109,19 @@ def test_run_logged_command_timeout_preserves_stderr(timeout_stderr):
         )
 
 
+@pytest.mark.parametrize('run', [run_logged_command, run_logged_check_call])
+@pytest.mark.parametrize('seconds, expected', [(0.2, '0.2'), (43200.0, '43,200')])
+def test_timeout_message_preserves_duration(run, seconds, expected):
+    def runner(cmd, *, timeout, **kwargs):
+        raise subprocess.TimeoutExpired(cmd, timeout)
+
+    with pytest.raises(TimeoutError) as error:
+        run(['dummy'], runner=runner, print_command=False, timeout_seconds=seconds)
+
+    assert f'Command timed out after {expected} sec: dummy' in str(error.value)
+    assert isinstance(error.value.__cause__, subprocess.TimeoutExpired)
+
+
 def test_run_logged_command_falls_back_for_runner_without_timeout_param():
     # Injected runners that accept only (command, stdout, stderr) must keep
     # working when a timeout is configured; the timeout is applied only when
@@ -146,6 +159,24 @@ def test_run_logged_check_call_falls_back_for_runner_without_timeout_param():
     )
 
     assert result == 0
+
+
+@pytest.mark.parametrize('run', [run_logged_command, run_logged_check_call])
+def test_nested_timeout_keyword_error_does_not_restart_runner(run):
+    starts = []
+
+    def legacy_runner(cmd, stdout=None, stderr=None):
+        return subprocess.CompletedProcess(cmd, 0)
+
+    def runner(cmd, *, timeout=None, **kwargs):
+        starts.append(timeout)
+        return legacy_runner(cmd, timeout=timeout, **kwargs)
+
+    with pytest.raises(TypeError, match="unexpected keyword argument 'timeout'") as error:
+        run(['dummy'], runner=runner, print_command=False, timeout_seconds=30)
+
+    assert starts == [30.0]
+    assert error.traceback[-1].name == 'runner'
 
 
 def test_run_logged_command_does_not_retry_runner_internal_type_error():

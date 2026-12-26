@@ -1,6 +1,8 @@
+import inspect
 import math
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from typing import Any
@@ -14,6 +16,7 @@ from amalgkit.redaction import redact_url_for_logging
 DEPENDENCY_PROBE_TIMEOUT_SECONDS = 30
 
 _DEFAULT_SUBPROCESS_RUN = subprocess.run
+_DEFAULT_SUBPROCESS_CHECK_CALL = subprocess.check_call
 _DEPENDENCY_PROBE_CACHE: dict[tuple[str, tuple[str, ...], float | None], Any] = {}
 _DEPENDENCY_PROBE_CACHE_LOCK = threading.Lock()
 
@@ -73,28 +76,37 @@ def print_command_output(stdout_txt, stderr_txt, stdout_label=None, stderr_label
 
 
 def _timeout_error_message(timeout_seconds, command_txt, exc):
-    timeout_txt = "" if timeout_seconds is None else f" after {int(float(timeout_seconds)):,} sec"
+    timeout_txt = ""
+    if timeout_seconds is not None:
+        seconds = float(timeout_seconds)
+        timeout_txt = f" after {int(seconds) if seconds.is_integer() else seconds:,} sec"
     stderr_txt = decode_command_output(getattr(exc, "stderr", None))
     return redact_url_for_logging(f"Command timed out{timeout_txt}: {command_txt}\n{stderr_txt.rstrip()}")
 
 
-def _run_command_with_timeout(runner, command, timeout_seconds):
-    if timeout_seconds is None:
-        return runner(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+def _accepts_timeout(runner) -> bool:
+    # Check the wrapper itself. Retrying after a TypeError could repeat side effects.
     try:
-        return runner(
-            command,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=float(timeout_seconds),
-        )
-    except TypeError as exc:
-        # Injected test runners (and some thin wrappers) accept only
-        # (command, stdout, stderr); fall back without the timeout so the
-        # timeout capability remains opt-in for real subprocess calls.
-        if "unexpected keyword argument 'timeout'" not in str(exc):
-            raise
+        if sys.version_info >= (3, 14):
+            # Parameter binding must not evaluate deferred annotations.
+            from annotationlib import Format
+
+            signature = inspect.signature(runner, follow_wrapped=False, annotation_format=Format.STRING)
+        else:
+            signature = inspect.signature(runner, follow_wrapped=False)
+    except (TypeError, ValueError):
+        return True  # Keep the timeout when the signature is unknown.
+    try:
+        signature.bind_partial(timeout=None)
+    except TypeError:
+        return False
+    return True
+
+
+def _run_command_with_timeout(runner, command, timeout_seconds):
+    if timeout_seconds is None or (runner is not _DEFAULT_SUBPROCESS_RUN and not _accepts_timeout(runner)):
         return runner(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    return runner(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=float(timeout_seconds))
 
 
 def run_logged_command(
@@ -209,14 +221,9 @@ def run_logged_check_call(
     if print_command:
         print(f"{command_prefix}: {command_txt}", flush=True)
     try:
-        if timeout_seconds is None:
+        if timeout_seconds is None or (runner is not _DEFAULT_SUBPROCESS_CHECK_CALL and not _accepts_timeout(runner)):
             return runner(command)
-        try:
-            return runner(command, timeout=float(timeout_seconds))
-        except TypeError as exc:
-            if "unexpected keyword argument 'timeout'" not in str(exc):
-                raise
-            return runner(command)
+        return runner(command, timeout=float(timeout_seconds))
     except subprocess.TimeoutExpired as exc:
         raise TimeoutError(_timeout_error_message(timeout_seconds, command_txt, exc)) from exc
     except FileNotFoundError as exc:

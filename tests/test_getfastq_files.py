@@ -278,14 +278,16 @@ class TestConcatFastq:
             'id': 'MERGED',
             'id_list': None,
             'remove_tmp': False,
+            'tool_timeout_seconds': 37,
         })()
         g = {'num_bp_per_sra': 4}
         captured = {}
 
         monkeypatch.setattr('amalgkit.getfastq.shutil.which', lambda name: '/bin/cat' if name == 'cat' else None)
 
-        def fake_run(cmd, stdout=None, stderr=None):
+        def fake_run(cmd, stdout=None, stderr=None, timeout=None):
             captured['cmd'] = cmd
+            captured['timeout'] = timeout
             stdout.write(b'AAAA\nCCCC\n')
             return subprocess.CompletedProcess(cmd, 0, stdout=b'', stderr=b'')
 
@@ -298,6 +300,7 @@ class TestConcatFastq:
         concat_fastq(args, metadata, str(tmp_path), g)
 
         assert captured['cmd'][0] == '/bin/cat'
+        assert captured['timeout'] == args.tool_timeout_seconds
         assert (tmp_path / 'MERGED.amalgkit.fastq.gz').exists()
         assert (tmp_path / 'MERGED.amalgkit.fastq.gz').read_bytes() == b'AAAA\nCCCC\n'
 
