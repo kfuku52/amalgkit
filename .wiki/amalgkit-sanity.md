@@ -76,6 +76,13 @@ amalgkit sanity \
     --check merge,busco,finalize
 ```
 
+`--run` and `--species` limit which runs and species `sanity` validates and
+counts. Workspace-wide checks still apply. To identify `orphan_output` entries,
+`sanity` uses all metadata rows eligible under `exclusion` and `is_sampled`
+before applying either filter. For example, checking one run leaves another
+eligible run's outputs and its species' index alone. Unexpected entries still
+produce warnings and can fail `--strict_level warning`.
+
 Use explicit directories when outputs live outside the default workspace layout:
 
 ```bash

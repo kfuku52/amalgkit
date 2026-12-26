@@ -705,36 +705,61 @@ def _parse_csv_option(raw_value, *, split_whitespace=True):
     return values
 
 
+def _unselected_output_names(frame, mask):
+    """Recognize eligible outputs outside the CLI selection by name only."""
+    species_columns = ['scientific_name', 'species_token']
+    rows = frame.reindex(columns=['run', *species_columns], fill_value='').loc[mask]
+    run_ids, _ = _normalize_sra_ids(rows['run'])
+    species_dirs, index_stems = set(), set()
+    pairs = rows[species_columns].fillna('').drop_duplicates()
+    for scientific_name, explicit_name in pairs.itertuples(index=False, name=None):
+        try:
+            output_name = _normalize_species_prefix(scientific_name, explicit_name)
+            if output_name:
+                species_dirs.add(output_name)
+                index_stems.add(normalize_species_token(output_name))
+        except ValueError:
+            # An invalid token outside the selection must not block this check.
+            continue
+    return {'run': run_ids, 'species': species_dirs, 'index': index_stems}
+
+
+def _expected_output_names(metadata, kind, selected_names):
+    unselected = getattr(metadata, '_sanity_unselected', {})
+    return {*selected_names, *unselected.get(kind, ())}
+
+
 def _filter_metadata_for_sanity(args, metadata):
     run_filters = _parse_csv_option(getattr(args, 'run', None))
     species_filters = _parse_csv_option(getattr(args, 'species', None), split_whitespace=False)
-    filtered_df = metadata.df.copy()
-    eligible_mask = pandas.Series(True, index=filtered_df.index)
-    if 'exclusion' in filtered_df.columns:
-        exclusion = filtered_df['exclusion'].fillna('').astype(str).str.strip().str.lower()
+    frame = metadata.df
+    eligible_mask = pandas.Series(True, index=frame.index)
+    if 'exclusion' in frame.columns:
+        exclusion = _normalize_metadata_text_series(frame['exclusion']).str.lower()
         if exclusion.ne('').any():
             eligible_mask &= exclusion.eq('no')
-    if 'is_sampled' in filtered_df.columns:
-        sampled = filtered_df['is_sampled'].fillna('').astype(str).str.strip().str.lower()
+    if 'is_sampled' in frame.columns:
+        sampled = _normalize_metadata_text_series(frame['is_sampled']).str.lower()
         if sampled.ne('').any():
             invalid = sorted(set(sampled.loc[(sampled != '') & (~sampled.isin({'yes', 'no'}))].tolist()))
             if invalid:
                 raise ValueError('Column "is_sampled" contains invalid flag(s): {}'.format(', '.join(invalid)))
             eligible_mask &= sampled.eq('yes')
-    filtered_df = filtered_df.loc[eligible_mask, :].copy()
+    selected_mask = eligible_mask.copy()
     if species_filters:
-        if 'scientific_name' not in filtered_df.columns:
+        if 'scientific_name' not in frame.columns:
             raise ValueError('Column "scientific_name" is required when --species is specified.')
-        species_series = filtered_df.loc[:, 'scientific_name'].fillna('').astype(str).str.strip()
-        filtered_df = filtered_df.loc[species_series.isin(species_filters), :].copy()
+        selected_mask &= _normalize_metadata_text_series(frame['scientific_name']).isin(species_filters)
     if run_filters:
-        if 'run' not in filtered_df.columns:
+        if 'run' not in frame.columns:
             raise ValueError('Column "run" is required when --run is specified.')
-        run_series = filtered_df.loc[:, 'run'].fillna('').astype(str).str.strip()
-        filtered_df = filtered_df.loc[run_series.isin(run_filters), :].copy()
-    if filtered_df.shape[0] == 0:
+        selected_mask &= _normalize_metadata_text_series(frame['run']).isin(run_filters)
+    if not selected_mask.any():
         raise ValueError('No metadata entries remained after applying --run/--species filters.')
-    metadata.df = filtered_df.reset_index(drop=True)
+    metadata._sanity_unselected = (
+        _unselected_output_names(frame, eligible_mask & ~selected_mask) if run_filters or species_filters else {}
+    )
+    metadata.df = frame.loc[selected_mask, :].reset_index(drop=True)
     return run_filters, species_filters
 
 
@@ -898,7 +923,7 @@ def _should_expect_merge_exclusion_pdf(metadata_df):
     return bool(valid.any())
 
 
-def _expected_merge_root_output_filenames(root_path, metadata_out_path):
+def _expected_merge_root_output_filenames(root_path, metadata_out_path, species_dirs=None):
     metadata_df = read_identifier_tsv(metadata_out_path, identifier_columns=('run',), low_memory=False)
     expected = []
     if _has_merge_nonexcluded_numeric_values(metadata_df, 'mapping_rate'):
@@ -909,7 +934,9 @@ def _expected_merge_root_output_filenames(root_path, metadata_out_path):
         expected.append('merge_total_bases.pdf')
     if _should_expect_merge_library_layout_pdf(metadata_df):
         expected.append('merge_library_layout.pdf')
-    if _should_expect_merge_mean_expression_pdf(root_path, metadata_df):
+    # The count summary walks its input recursively. Keep it inside the selected species.
+    count_roots = [root_path] if species_dirs is None else (os.path.join(root_path, name) for name in species_dirs)
+    if any(_should_expect_merge_mean_expression_pdf(path, metadata_df) for path in count_roots):
         expected.append('merge_mean_expression_boxplot.pdf')
     if _has_merge_nonexcluded_numeric_values(metadata_df, 'fastp_duplication_rate'):
         expected.append('merge_fastp_duplication_rate_histogram.pdf')
@@ -926,9 +953,9 @@ def _build_root_pdf_target_id(filename):
     return filename
 
 
-def _validate_missing_merge_root_outputs(root_path, metadata_out_path):
+def _validate_missing_merge_root_outputs(root_path, metadata_out_path, species_dirs=None):
     issues = []
-    for filename in _expected_merge_root_output_filenames(root_path, metadata_out_path):
+    for filename in _expected_merge_root_output_filenames(root_path, metadata_out_path, species_dirs):
         file_path = os.path.join(root_path, filename)
         if os.path.isfile(file_path):
             continue
@@ -1424,10 +1451,10 @@ def run_sanity_check_getfastq(args, metadata, uni_species, sra_ids, output_dir, 
                 message='getfastq output was not detected for this run.',
                 suggested_action='rerun_getfastq',
             ))
-    expected_entries = list(checked_runs)
+    expected_entries = _expected_output_names(metadata, 'run', checked_runs)
     completion_path = os.path.join(root_path, GETFASTQ_COMPLETION_FILENAME)
     if os.path.isfile(completion_path) and not os.path.islink(completion_path):
-        expected_entries.append(GETFASTQ_COMPLETION_FILENAME)
+        expected_entries.add(GETFASTQ_COMPLETION_FILENAME)
     issues.extend(_validate_orphan_entries('getfastq', root_path, expected_entries, 'run'))
     if os.path.isdir(root_path):
         run_files_map, _non_dir_runs = _scan_target_run_dirs(root_path, set(available))
@@ -1494,7 +1521,7 @@ def _validate_quant_content(sra_id, root_path, metadata_path):
 
 
 def run_sanity_check_quant(args, metadata, uni_species, sra_ids, output_dir, metadata_path):
-    _ = (metadata, uni_species)
+    _ = uni_species
     root_path = _resolve_sanity_check_path(args, 'quant', 'quant_dir')
     checked_runs = _normalize_sra_ids(sra_ids)[0]
     available, unavailable = check_quant_output(args, sra_ids, output_dir)
@@ -1510,7 +1537,8 @@ def run_sanity_check_quant(args, metadata, uni_species, sra_ids, output_dir, met
             message='quant output was not detected for this run.',
             suggested_action='rerun_quant',
         ))
-    issues.extend(_validate_orphan_entries('quant', root_path, checked_runs, 'run'))
+    expected_entries = _expected_output_names(metadata, 'run', checked_runs)
+    issues.extend(_validate_orphan_entries('quant', root_path, expected_entries, 'run'))
     if os.path.isdir(root_path):
         for sra_id in available:
             issues.extend(_validate_quant_content(sra_id, root_path, metadata_path))
@@ -1536,7 +1564,8 @@ def run_sanity_check_index(args, metadata, uni_species, sra_ids, output_dir, met
     unavailable = _collect_error_targets(issues, 'species')
     _write_unavailable_items(output_dir, _MISSING_FILENAMES['index'], unavailable, 'species without index')
 
-    stems = {normalize_species_token(token) for token in tokens.values()}
+    selected_stems = (normalize_species_token(output_name) for output_name in tokens.values())
+    stems = _expected_output_names(metadata, 'index', selected_stems)
     for entry in _list_root_entries(root_path):
         path = os.path.join(root_path, entry)
         if os.path.isdir(path):
@@ -1662,7 +1691,8 @@ def run_sanity_check_merge(args, metadata, uni_species, sra_ids, output_dir, met
                 suggested_action='rerun_merge',
             ))
         else:
-            issues.extend(_validate_missing_merge_root_outputs(root_path, metadata_out_path))
+            selected_dirs = species_tokens if getattr(metadata, '_sanity_unselected', None) else None
+            issues.extend(_validate_missing_merge_root_outputs(root_path, metadata_out_path, selected_dirs))
             if _is_stale_output(metadata_path, metadata_out_path):
                 issues.append(_build_issue(
                     check_name='merge',
@@ -1694,7 +1724,8 @@ def run_sanity_check_merge(args, metadata, uni_species, sra_ids, output_dir, met
                 metadata_path,
                 species_token=token,
             ))
-        expected_entries = list(species_tokens.keys()) + ['metadata.tsv'] + list(MERGE_ROOT_OUTPUT_FILENAMES)
+        expected_entries = _expected_output_names(metadata, 'species', species_tokens)
+        expected_entries.update(['metadata.tsv', *MERGE_ROOT_OUTPUT_FILENAMES])
         issues.extend(_validate_orphan_entries('merge', root_path, expected_entries, 'species'))
     rerun_manifest_path = _write_manifest(
         output_dir,
@@ -1789,7 +1820,8 @@ def run_sanity_check_busco(args, metadata, uni_species, sra_ids, output_dir, met
                     message='Raw BUSCO species directory was not found.',
                     suggested_action='review_busco_output',
                 ))
-        expected_entries = list(species_tokens.keys()) + ['busco_completeness.pdf'] + ['{}_busco.tsv'.format(token) for token in species_tokens]
+        species_dirs = _expected_output_names(metadata, 'species', species_tokens)
+        expected_entries = [*species_dirs, 'busco_completeness.pdf', *(f'{name}_busco.tsv' for name in species_dirs)]
         issues.extend(_validate_orphan_entries('busco', root_path, expected_entries, 'species'))
     rerun_manifest_path = _write_manifest(
         output_dir,
@@ -1986,7 +2018,8 @@ def run_sanity_check_finalize(args, metadata, uni_species, sra_ids, output_dir, 
                 metadata_path,
                 species_token=token,
             ))
-        expected_entries = list(species_tokens.keys()) + ['metadata.tsv', 'finalize_exclusion.pdf']
+        expected_entries = _expected_output_names(metadata, 'species', species_tokens)
+        expected_entries.update(['metadata.tsv', 'finalize_exclusion.pdf'])
         issues.extend(_validate_orphan_entries('finalize', root_path, expected_entries, 'species'))
     rerun_manifest_path = _write_manifest(
         output_dir,

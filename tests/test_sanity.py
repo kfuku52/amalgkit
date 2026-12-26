@@ -1363,6 +1363,86 @@ class TestSanityMain:
             ('merge', 'Sample A'), ('merge', 'Sample B'), ('quant', 'R1'), ('quant', 'R2'),
         }
 
+    def test_run_filter_keeps_other_eligible_outputs_out_of_orphan_reports(self, tmp_path):
+        metadata = tmp_path / 'metadata.tsv'
+        metadata.write_text(
+            'run\tscientific_name\tspecies_token\texclusion\tis_sampled\tplatform\tlib_layout\ttotal_spots\tspot_length\n'
+            'R1\tSelected species\tpicked\tno\tyes\tILLUMINA\tsingle\t1\t4\n'
+            '0001\tOther species\tother__tag\tno\tyes\n'
+            'NA\tThird species\t\tno\tyes\n'
+            'old\tExcluded\t\texcluded\tyes\n'
+            'skip\tUnsampled\t\tno\tno\n'
+            'bad\tInvalid\tbad/token\tno\tyes\n'
+        )
+        for check in ('getfastq', 'quant'):
+            for run in ('0001', 'NA', '1', 'old', 'skip'):
+                (tmp_path / check / run).mkdir(parents=True)
+        for check in ('merge', 'busco', 'finalize'):
+            for token in ('other__tag', 'Third_species', 'Other_species', 'Excluded', 'Unsampled'):
+                (tmp_path / check / token).mkdir(parents=True)
+        for name in ('other__tag_busco.tsv', 'Third_species_busco.tsv', 'unknown_busco.tsv'):
+            (tmp_path / 'busco' / name).touch()
+        index = tmp_path / 'index'
+        index.mkdir()
+        for name in ('other_tag.idx', 'other_tag.idx.amalgkit.ready.json', 'Third_species.ont-cdna.mmi',
+                     'Third_species.sfi', 'Other_species.idx', 'unknown.idx', 'other_tag.txt'):
+            (index / name).touch()
+
+        args = make_sanity_args(tmp_path, out_dir=str(tmp_path), metadata=str(metadata), run='R1')
+        sanity_main(args)
+        report = json.loads((tmp_path / 'sanity' / 'sanity_report.json').read_text())
+        assert {row['check'] for row in report['summary']} == set(SANITY_CHECK_NAMES)
+        assert all(row['checked_count'] == row['unavailable_count'] == 1 for row in report['summary'])
+        orphans = {(i['check'], i['target_id']) for i in report['issues'] if i['issue_type'] == 'orphan_output'}
+        assert orphans == (
+            {(check, run) for check in ('getfastq', 'quant') for run in ('1', 'old', 'skip')}
+            | {(check, token) for check in ('merge', 'busco', 'finalize')
+               for token in ('Other_species', 'Excluded', 'Unsampled')}
+            | {('busco', 'unknown_busco.tsv'), ('index', 'Other_species.idx'),
+               ('index', 'unknown.idx'), ('index', 'other_tag.txt')}
+        )
+        args.run = 'bad'
+        with pytest.raises(ValueError, match='species_token'):
+            sanity_main(args)
+
+    def test_species_filter_strict_warning_ignores_unselected_busco_contents(self, tmp_path):
+        metadata, _ = _setup_busco_global_manifest_workspace(tmp_path)
+        with metadata.open('a') as handle:
+            handle.write('NA\tSpecies B\tno\n')
+        busco = tmp_path / 'busco'
+        (busco / 'Species_A_busco.tsv').touch()
+        (busco / 'busco_completeness.pdf').touch()
+        (busco / 'Species_B').mkdir()
+        (busco / 'Species_B_busco.tsv').touch()
+        args = make_sanity_args(tmp_path, out_dir=str(tmp_path), metadata=str(metadata), check='busco',
+                                species='Species A', strict_level='warning')
+        sanity_main(args)
+        report = json.loads((tmp_path / 'sanity' / 'sanity_report.json').read_text())
+        assert report['issues'] == []
+        assert report['summary'][0]['available_count'] == 1
+
+        (busco / 'unknown').mkdir()
+        with pytest.raises(AmalgkitExit, match=r'0 error\(s\) and 1 warning\(s\)'):
+            sanity_main(args)
+
+    def test_filtered_merge_checks_global_plots_without_reading_other_species(self, tmp_path):
+        metadata = tmp_path / 'metadata.tsv'
+        metadata.write_text('run\tscientific_name\texclusion\n0001\tSpecies A\tno\nNA\tSpecies B\tno\n')
+        merge = tmp_path / 'merge'
+        for token in ('Species_A', 'Species_B'):
+            (merge / token).mkdir(parents=True)
+        (merge / 'metadata.tsv').write_text(metadata.read_text())
+        for suffix in ('eff_length', 'est_counts', 'tpm'):
+            (merge / 'Species_A' / f'Species_A_{suffix}.tsv').write_text('target_id\t0001\nx\t1\n')
+        (merge / 'Species_B' / 'Species_B_est_counts.tsv').touch()
+
+        sanity_main(make_sanity_args(tmp_path, out_dir=str(tmp_path), metadata=str(metadata),
+                                     check='merge', run='0001'))
+        report = json.loads((tmp_path / 'sanity' / 'sanity_report.json').read_text())
+        assert {(i['target_type'], i['target_id']) for i in report['issues']} == {
+            ('global', 'merge_exclusion'), ('global', 'merge_mean_expression_boxplot'),
+        }
+
     def test_check_and_filter_options_limit_selected_runners_and_write_comparison(self, tmp_path, monkeypatch):
         out_dir = tmp_path / 'out'
         output_dir = out_dir / 'sanity'
