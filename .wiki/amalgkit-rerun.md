@@ -2,7 +2,7 @@
 
 `amalgkit rerun` reads `sanity_report.json`, resolves failed pipeline targets, and reruns selected commands.
 
-It also writes a manifest so the rerun plan can be inspected or archived.
+By default, it saves the rerun plan as a JSON manifest.
 For index or quant repairs, repeat any `--quant_backend`, `--oarfish_seq_tech`,
 `--oarfish_options` and reference path (`--index_dir`, `--fasta_dir`) overrides used for the original run.
 
@@ -22,10 +22,12 @@ Run `sanity` first:
 amalgkit sanity --out_dir ./ --all
 ```
 
-Preview rerun targets:
+`--dry_run yes` prints the targets without running the selected commands.
+By default, it still writes `rerun_manifest.json` and `rerun_runtime.log`.
+Add `--manifest none` to preview the targets without writing either file.
 
 ```bash
-amalgkit rerun --out_dir ./ --dry_run yes
+amalgkit rerun --out_dir ./ --dry_run yes --manifest none
 ```
 
 Execute the rerun:
@@ -46,7 +48,10 @@ Runtime log: out_dir/sanity/rerun_runtime.log
 
 ## Target Selection
 
-If `--check` is omitted, `rerun` uses the checks recorded in `sanity_report.json`.
+Without `--check`, `rerun` uses the recognized checks in the report summary.
+If there are none, it considers all supported checks. An explicit `--check`
+list overrides this default. Unknown names are rejected even when the list
+includes `all`.
 
 Supported targets:
 
@@ -64,7 +69,7 @@ Rerun selected target families:
 amalgkit rerun --out_dir ./ --check getfastq,quant
 ```
 
-Limit by run:
+Use `--run` to limit `getfastq` and `quant` to specific runs.
 
 ```bash
 amalgkit rerun \
@@ -73,7 +78,7 @@ amalgkit rerun \
     --run SRR000001,SRR000002
 ```
 
-Limit by species:
+Use `--species` to filter both run and species targets by scientific name.
 
 ```bash
 amalgkit rerun \
@@ -107,8 +112,8 @@ when you choose a different directory for the manifest. The JSON records
 `runtime_log_path`. Only the log contains the start time, so repeating the
 same plan produces the same JSON.
 
-Even with `--dry_run yes`, `rerun` checks both paths before writing either
-file or dispatching a check.
+When the manifest is enabled, `rerun` checks both paths before writing either
+file or dispatching a check, even with `--dry_run yes`.
 
 - The manifest and log must be distinct from each other and from the selected
   report and metadata, including through hard links. For new files, avoid
@@ -119,7 +124,8 @@ file or dispatching a check.
 - Existing outputs must be regular files. Each is replaced atomically,
   leaving other hard links to its old contents unchanged.
 
-Disable both the manifest and runtime log:
+Use `--manifest none` on its own to run the selected commands without writing
+the manifest or runtime log.
 
 ```bash
 amalgkit rerun --out_dir ./ --manifest none

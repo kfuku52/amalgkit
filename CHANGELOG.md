@@ -12,7 +12,8 @@ than the Releases page for those changes.
   before the command starts. Keep the active logging configuration if setup
   of replacement handlers fails.
 - Use the shared URL redactor for argument errors from the main parser and
-  its subcommands.
+  its subcommands. Redact credentials, queries and fragments even when a
+  URL contains an apostrophe.
 - Reject duplicate required abundance column names in `quant`, `sanity` and
   `merge`. Merge checks one header record before reading the selected data
   columns in one pass per input.
@@ -22,7 +23,8 @@ than the Releases page for those changes.
   directory updates. If a symlink has replaced the temporary file or
   directory, remove the link without following it.
 - Report task failures in input order even when labels repeat. Preserve the
-  original `SystemExit` as the cause of the task's `RuntimeError`.
+  original `SystemExit` as the cause of the task's `RuntimeError`. Show cleanup
+  and rollback notes from nested task failures in CLI errors.
 - Refresh cached dependency probes when the executable path or file identity
   changes or the executable disappears.
 - Preserve the previous output file if `getfastq` concatenation fails while
@@ -37,6 +39,17 @@ than the Releases page for those changes.
 - Require an exact Run ID match in `quant`, `sanity` and `merge` when input
   provenance is present. By default, `quant` refuses to replace another run's
   result even when the abundance table is missing.
+- Match multiword species names in `sanity --species`. Both `sanity` and
+  `rerun` reject unknown `--check` names even alongside `all`.
+- Before `sanity` runs any checks, reject output paths that point to the
+  metadata input, symbolic links or non-regular files. If the previous
+  report is unreadable or invalid, warn and skip only the comparison.
+- Prevent the `rerun` manifest and runtime log from overwriting each other,
+  the report or the metadata, even during a dry run.
+- If a `merge` or `finalize` rerun stops before installation, recovery halts
+  on unexpected outputs and leaves the backups intact.
+- Reject local documentation links that lead outside the project. Block
+  Wiki updates that would copy or overwrite ignored, untracked pages.
 
 ### 0.16.122 - 2026-12-22
 

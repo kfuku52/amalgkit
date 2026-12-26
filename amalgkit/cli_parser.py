@@ -789,12 +789,11 @@ def build_parser(command_handlers, command_names, version, prog=None):
     psa.add_argument('--finalize', required=False, action='store_true',
                      help='set this option if you want to check finalize outputs based on species in metadata file.')
     psa.add_argument('--all', required=False, action='store_true',
-                     help='setting this option runs amalgkit sanity as if --index, --quant, --getfastq, --merge, '
-                          '--busco, --finalize were set. '
-                          'If none of these target flags are specified, --all is assumed.')
+                     help='Run all checks. This is the default if you select no targets.')
     psa.add_argument('--check', metavar='LIST', default=None, type=str, required=False, action='store',
-                     help='default=%(default)s: Comma-separated sanity checks to run. Accepted values: '
-                          'getfastq,index,quant,merge,busco,finalize,all.')
+                     help='default=%(default)s: Combine a comma-separated list of checks with any target flags. '
+                          'Choose from getfastq, index, quant, merge, busco, finalize or all. '
+                          'Unknown names are rejected even with "all" or --all.')
     psa.add_argument('--run', metavar='RUN1,RUN2,...', default=None, type=str, required=False, action='store',
                      help='default=%(default)s: Optional comma-separated run IDs to limit sanity checks.')
     psa.add_argument('--species', metavar='SPECIES1,SPECIES2,...', default=None, type=str, required=False, action='store',
@@ -842,21 +841,24 @@ def build_parser(command_handlers, command_names, version, prog=None):
                           '"report" uses metadata_path stored in sanity_report.json. '
                           '"inferred" = out_dir/metadata/metadata.tsv.')
     pre.add_argument('--check', metavar='LIST', default=None, type=str, required=False, action='store',
-                     help='default=%(default)s: Comma-separated rerun targets. Accepted values: '
-                          'getfastq,index,quant,merge,busco,finalize,all. '
-                          'If omitted, rerun uses the checks recorded in sanity_report.json.')
+                     help='default=%(default)s: Select rerun checks by name, separated by commas. '
+                          'Choose from getfastq, index, quant, merge, busco, finalize or all. '
+                          'Unknown names are rejected even with "all". '
+                          'By default, use the recognized checks in the report summary or all checks if there are none.')
     pre.add_argument('--run', metavar='RUN1,RUN2,...', default=None, type=str, required=False, action='store',
                      help='default=%(default)s: Optional comma-separated run IDs to further limit run-based reruns.')
     pre.add_argument('--species', metavar='SPECIES1,SPECIES2,...', default=None, type=str, required=False, action='store',
-                     help='default=%(default)s: Optional comma-separated scientific_name values to further limit species-based reruns.')
+                     help='default=%(default)s: Comma-separated scientific_name values to filter both runs and species.')
     pre.add_argument('--redo', metavar='yes|no', default='yes', type=strtobool, required=False, action='store',
                      help='default=%(default)s: Overwrite broken outputs when rerunning targets.')
     pre.add_argument('--dry_run', metavar='yes|no', default='no', type=strtobool, required=False, action='store',
-                     help='default=%(default)s: Print resolved rerun targets without executing commands.')
+                     help='default=%(default)s: Print rerun targets without executing commands. '
+                          'By default, rerun still writes the manifest and runtime log. '
+                          'Use --dry_run yes --manifest none to skip both files.')
     pre.add_argument('--manifest', metavar='PATH|inferred|none', default='inferred', type=str, required=False, action='store',
-                     help='default=%(default)s: JSON path for the resolved rerun execution plan. '
+                     help='default=%(default)s: JSON path for the rerun plan. '
                           '"inferred" = out_dir/sanity/rerun_manifest.json. '
-                          '"none" disables manifest output.')
+                          '"none" disables both the manifest and the runtime log (rerun_runtime.log).')
     pre.add_argument('--include_warnings', metavar='yes|no', default='no', type=strtobool, required=False, action='store',
                      help='default=%(default)s: Include warning-level sanity issues in rerun target selection. '
                           'Useful for regenerating global summary outputs such as BUSCO/merge/finalize PDFs.')

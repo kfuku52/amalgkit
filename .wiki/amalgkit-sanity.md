@@ -18,9 +18,12 @@ Check selected targets:
 amalgkit sanity --out_dir ./ --check getfastq,quant,merge
 ```
 
-If no target flag or `--check` value is specified, `--all` is assumed.
-
 ## Targets
+
+By default, `sanity` runs all checks. If you select targets, it combines
+the `--check` list with any individual target flags.
+Unknown names in `--check` are rejected even when the list includes `all`
+or you pass `--all`.
 
 Supported check targets are:
 
@@ -132,8 +135,8 @@ any older comparison file untouched and writes a fresh report with
 `comparison_path` set to `""`. The next run can compare against that report.
 Only issues from the current checks affect strict mode.
 
-Preview reruns from that report:
+Preview reruns from that report without writing a rerun manifest or runtime log.
 
 ```bash
-amalgkit rerun --out_dir ./ --dry_run yes
+amalgkit rerun --out_dir ./ --dry_run yes --manifest none
 ```
