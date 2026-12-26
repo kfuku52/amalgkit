@@ -1,8 +1,10 @@
 import json
 import logging
+import os
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -56,6 +58,65 @@ def test_structured_file_logging_includes_workflow_context(tmp_path, isolated_lo
     assert payload["command"] == "quant"
     assert payload["run_id"] == "SRR001"
     assert payload["level"] == "INFO"
+
+
+def test_file_logging_preserves_surrogate_path_without_diagnostics(tmp_path, capsys, isolated_logger):
+    log_path = tmp_path / "events.jsonl"
+    logger = configure_logging(log_file=str(log_path))
+    path = os.fsdecode(b"report-\xff")
+
+    logger.info("read %s from %s", path, "https://example.org/list?page=2")
+
+    assert capsys.readouterr().err == ""
+    (line,) = log_path.read_bytes().decode("utf-8").splitlines()
+    payload = json.loads(line)
+    assert payload["event"] == payload["message"] == f"read {path} from https://example.org/list"
+
+
+def test_logging_keeps_multilingual_text_on_one_line(tmp_path, capsys, isolated_logger):
+    log_path = tmp_path / "events.jsonl"
+    logger = configure_logging(level="INFO", log_file=str(log_path))
+    message = "café 東京 🌍\u0085one\u2028two\u2029three"
+
+    logger.info(message)
+
+    text = log_path.read_bytes().decode("utf-8")
+    assert capsys.readouterr().err == text
+    assert "café 東京 🌍" in text
+    (line,) = text.splitlines()
+    assert json.loads(line)["message"] == message
+
+
+def test_logging_preserves_exception_and_nested_context(tmp_path, capsys, isolated_logger):
+    log_path = tmp_path / "events.jsonl"
+    logger = configure_logging(level="ERROR", log_file=str(log_path))
+    path = "résumé-\ud800"
+    command = ["read", {"path": path}]
+    try:
+        raise ValueError(path)
+    except ValueError:
+        logger.exception("read failed", extra={"event": "read_failed", "command": command})
+
+    text = log_path.read_bytes().decode("utf-8")
+    assert capsys.readouterr().err == text
+    assert "résumé" in text
+    (line,) = text.splitlines()
+    payload = json.loads(line)
+    assert payload["event"] == "read_failed"
+    assert payload["command"] == command
+    assert payload["exception"].endswith(f"ValueError: {path}")
+
+
+def test_fallback_event_interpolates_message_once(capsys, isolated_logger):
+    logger = configure_logging(level="INFO")
+    argument = MagicMock()
+    argument.__str__.return_value = "sample"
+
+    logger.info("read %s", argument)
+
+    argument.__str__.assert_called_once_with()
+    payload = json.loads(capsys.readouterr().err)
+    assert payload["event"] == payload["message"] == "read sample"
 
 
 def test_failed_reconfiguration_preserves_file_until_successful_retry(tmp_path, capsys, isolated_logger):
