@@ -15,7 +15,7 @@ amalgkit dataset --rule_set base --out_dir ./work --overwrite yes
 
 ## Workspace Scaffold
 
-`--name init` creates an empty workspace:
+`--name init` creates a workspace or fills gaps in an existing one:
 
 ```bash
 amalgkit dataset --name init --out_dir ./work
@@ -52,7 +52,7 @@ It includes:
 
 ## Rule Sets
 
-`--rule_set` writes a bundled `select_rules.tsv` without extracting a dataset:
+Used alone, `--rule_set` writes only `select_rules.tsv`:
 
 ```bash
 amalgkit dataset --rule_set plantae --out_dir ./plant_run --overwrite yes
@@ -68,7 +68,7 @@ Available rule sets are:
 These are editable starting points, not automatic selectors for every taxon.
 Currently all four presets include a `sample_group` parameter of
 `flower,leaf,root`. Change that parameter and the normalization/exclusion rules
-for other groups (for example, liver); changing the preset name alone is not
+for other groups (for example, liver). Changing the preset name alone is not
 sufficient. The separate yeast dataset supplies tutorial-specific rules that
 preserve manually reviewed groups.
 
@@ -76,13 +76,35 @@ Run `amalgkit dataset --list` to show available datasets and rule sets in the in
 
 ## Output Behavior
 
-By default, `dataset` does not overwrite existing files. Add `--overwrite yes` when intentionally replacing `select_rules.tsv` or an existing scaffold file.
+By default (`--overwrite no`), repeating `--name init` fills in missing files
+and preserves edited templates and `select_rules.tsv`. It needs `base` only
+when writing the rules. Repeating `--name yeast` also skips existing regular files.
+
+An explicit `--rule_set` overrides the default preset or the dataset's own
+rules. If `select_rules.tsv` already exists and overwrite is off, the command
+prints `Output select rules already exists` and exits successfully before
+initialization or extraction. Omit `--rule_set` to fill gaps while keeping
+your rules.
+
+Back up edits before using `--overwrite yes`. It applies to every requested
+file, including the templates with `--name init`. To replace just the rules,
+use `--rule_set` without `--name`.
+
+If a destination is rejected, check the reported path. `dataset` refuses a
+file or symbolic link as `--out_dir`. A directory or symbolic link at any
+planned file path stops the command before it copies or replaces any files,
+even with overwrite enabled. `init` also reads any required preset before
+writing templates.
+
+Each file is replaced atomically. A failed write preserves that file's previous
+contents, but earlier changes and newly created directories can remain.
+Avoid concurrent writes and inspect the workspace before retrying.
 
 ## Next Steps
 
 After `--name init`:
 
-Fill `work/species.tsv` and review `work/select_rules.tsv` first; both are templates.
+Fill `work/species.tsv` and review `work/select_rules.tsv` first. Both are templates.
 
 ```bash
 amalgkit metadata \

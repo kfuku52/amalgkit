@@ -261,43 +261,58 @@ entries identify kallisto estimation without inventing a measured mean/SD.
 The abundance TSV schema is unchanged. Keep the run-info files with merged and
 normalized results to retain this provenance.
 
-Each newly published quant result also contains `amalgkit_quant_inputs` schema 1
-with the lexical Run ID, input FASTQ filenames, file sizes and SHA-256 content
-digests for the FASTQs and reference index. This applies to both quant backends.
-Completed outputs are reused only when these identities, the backend, current
-input layout, resolved distribution, fragment provenance and extra options match.
-For example, changing `--single-overhang` requires re-quantification. When input
-files are gone after cleanup, an unchanged metadata layout retains the recorded
-layout correction. Changes require `--redo yes`, including when
-FASTQs have already been cleaned up. After cleanup, reuse requires safe-removal
-markers for every recorded input and an unchanged reference index. Missing inputs
-without these markers cannot certify reuse. Input/reference changes during quant
-abort publication and preserve previous results.
+Both backends record `amalgkit_quant_inputs` schema 1 in the run-info JSON.
+It lists the Run ID and FASTQ filenames along with file sizes and SHA-256
+digests for the FASTQs and reference. Input or reference changes during
+quantification abort publication and preserve previous results.
 
-Legacy outputs remain readable by downstream commands. Quant cannot certify
-input/reference identity for results without `amalgkit_quant_inputs`; re-run with
-`--redo yes` to record it. Restore cleaned inputs with `getfastq` first. Explicit
-new fragment parameters, run-specific fragment metadata or strict policy also
-cannot certify a legacy single-end fragment model. Updating AMALGKIT does not
-recalculate existing results automatically.
+### Run ID conflicts
 
-To apply corrected parameters, retain or restore the same processed FASTQs, run
-`quant` with the chosen parameters and `--redo yes`, then rebuild affected merge
-and downstream normalization/filter/final outputs. Restore safely removed inputs
-with `getfastq` first if necessary; keep extraction/filter settings unchanged.
+The metadata `run` must match `amalgkit_quant_inputs.run` exactly as text,
+including leading zeros and case. For example, `NA` and `na` are distinct.
+Both `sanity` and `merge` reject a mismatch.
+
+With `--redo no` (the default), `quant` checks ownership before tool and index
+setup and again under the run lock. If valid provenance names another run,
+`quant` stops before replacing outputs or cleaning FASTQs, even when
+`<RUN>_abundance.tsv` is missing or damaged.
+
+For `Run 0001: existing quant output belongs to run 1`, `0001` is the requested
+run and `1` is the recorded run. Check `--out_dir` and compare the selected
+`--metadata` row with `quant/<RUN>/<RUN>_run_info.json`. Keep the JSON intact.
+Without valid provenance, `quant` can rebuild damaged output even with
+`--redo no`. Correct the workspace path if needed. Back up any results you
+want to keep before using `--redo yes`, which applies to all selected runs.
+
+### Reuse and re-quantification
+
+Downstream commands can still read otherwise valid legacy results without
+`amalgkit_quant_inputs`. `quant` cannot verify their inputs or reference and
+requires `--redo yes` to establish provenance. New fragment parameters,
+run-specific fragment metadata or strict policy cannot certify a legacy
+single-end fragment model. Updating AMALGKIT does not recalculate results.
+
+Reuse requires matching inputs, reference, backend, input layout, resolved
+distribution, fragment provenance and extra options. Changes such as enabling
+`--single-overhang` require `--redo yes`. After FASTQ cleanup, every recorded
+input needs a safe-removal marker. An unchanged metadata layout retains the
+recorded layout correction.
+
+For Oarfish, `quant` also checks the resolved sequencing-technology preset
+and extra options in run-info. Changed settings or missing option provenance
+require `--redo yes`, even after FASTQ cleanup.
+
+Before re-quantifying, restore any safely removed FASTQs with `getfastq` using
+the same extraction and filter settings. Run `quant` with the chosen parameters
+and `--redo yes`, then rebuild affected merge and downstream normalization,
+filtering and final outputs. An unchanged compatible reference index can be reused.
 Changed normalization inputs can affect other runs sharing normalization factors.
-An unchanged compatible reference index can be reused. A generic `rerun` does
-not recover historical common CLI or file overrides. Under the run lock, it
-checks surviving run-info against current settings and stops rather than silently
-replacing those settings with defaults, even when abundance output is damaged.
-Pass the chosen settings to `quant` explicitly when this check fails. If no
-run-info survived, historical parameters cannot be recovered automatically.
 
-Oarfish reuse separately checks the resolved sequencing-technology preset and
-extra options recorded in run-info. Changed settings or legacy outputs missing
-option provenance require `--redo yes`, even after FASTQ cleanup. Restore
-processed inputs with `getfastq` first when necessary; see the re-quantification
-procedure above.
+The separate `rerun` command defaults to `--redo yes` and cannot recover prior
+CLI or file overrides. Under the run lock, it checks surviving run-info for
+conflicting backend or fragment settings even when the abundance table is
+damaged. If this check fails or run-info is missing, pass the intended
+settings to `quant` explicitly.
 
 ## Array Jobs
 

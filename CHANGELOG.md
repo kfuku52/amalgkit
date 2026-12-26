@@ -24,6 +24,12 @@ than the Releases page for those changes.
   whitespace and replacing runs of tabs and line breaks with a single space.
 - Avoid retrying an injected runner when it raises an internal `TypeError`
   about the `timeout` keyword. Timeout messages now retain fractional seconds.
+- Check `dataset` file destinations before copying. Workspace initialization
+  reads the required rule preset before writing templates and uses an explicit
+  `--rule_set` in place of `base`.
+- Require an exact Run ID match in `quant`, `sanity` and `merge` when input
+  provenance is present. By default, `quant` refuses to replace another run's
+  result even when the abundance table is missing.
 
 ### 0.16.122 - 2026-12-22
 
