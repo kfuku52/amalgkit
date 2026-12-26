@@ -1,5 +1,7 @@
+import gzip
 import os
 import warnings
+from types import SimpleNamespace
 
 import pytest
 import pandas
@@ -850,6 +852,36 @@ class TestLoadMetadata:
 
         with pytest.raises(ValueError, match='duplicate run IDs: R1'):
             load_metadata(Args())
+
+    @pytest.mark.parametrize('contents, error', [
+        ('run\tscientific_name\n0001\tNA\tSpecies one\n', 'more fields'),
+        ('run\tscientific_name\n0001\tSpecies one\nNA\tother\tSpecies two\n', 'fields'),
+        ('\ufeff"run"\t"note\ttext"\trun\n0001\tx\tNA\n', 'duplicate.*run'),
+        ('run\tscientific_name\t"scientific_name"\n0001\tSpecies one\tSpecies two\n', 'duplicate.*scientific_name'),
+    ])
+    def test_rejects_ambiguous_metadata_identifiers(self, tmp_path, contents, error):
+        path = tmp_path / 'metadata' / 'metadata.tsv'
+        path.parent.mkdir()
+        path.write_text(contents, encoding='utf-8')
+        args = SimpleNamespace(metadata='inferred', out_dir=str(tmp_path))
+        with pytest.raises(ValueError, match=error) as exc:
+            load_metadata(args)
+        assert str(path.resolve()) in str(exc.value)
+
+    @pytest.mark.parametrize('compressed', [False, True])
+    def test_preserves_lexical_metadata_and_arbitrary_annotations(self, tmp_path, compressed):
+        path = tmp_path / ('input.tsv.gz' if compressed else 'input.tsv')
+        contents = (
+            '\ufeff"run"\tscientific_name\trun.1\tscientific_name.1\tnote\tnote\n'
+            '0001\t"Species\tone"\tNA\t\t"first\nline"\t001\n'
+            'NA\tSpecies two\t\tother\t\tNA\n'
+        ).encode('utf-8')
+        path.write_bytes(gzip.compress(contents) if compressed else contents)
+        df = load_metadata(SimpleNamespace(metadata=str(path))).df
+        assert df[['run', 'scientific_name', 'run.1', 'scientific_name.1', 'note', 'note.1']].values.tolist() == [
+            ['0001', 'Species\tone', 'NA', '', 'first\nline', '001'],
+            ['NA', 'Species two', '', 'other', '', 'NA'],
+        ]
 
     def test_load_from_inferred_path(self, tmp_path, sample_metadata):
         """When metadata='inferred', loads from out_dir/metadata/metadata.tsv."""

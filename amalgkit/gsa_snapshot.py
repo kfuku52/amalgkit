@@ -5,12 +5,10 @@ import json
 import os
 import re
 
-import pandas
-
 from amalgkit.download_utils import acquire_exclusive_lock
 from amalgkit.gsa_fastq import is_gsa_row, manifest_fingerprint
 from amalgkit.gsa_select import resolve_deferred_selection, validate_selection_ready
-from amalgkit.metadata_utils import Metadata
+from amalgkit.metadata_utils import Metadata, read_metadata_tsv
 from amalgkit.output_utils import atomic_output_path, atomic_write_dataframe
 
 MEASURED_COLUMNS = (
@@ -137,7 +135,7 @@ def _snapshot_paths(directory):
 
 
 def _read_table(path):
-    return pandas.read_csv(path, sep="\t", dtype=str, keep_default_na=False)
+    return read_metadata_tsv(path)
 
 
 def _valid_state(state_path, source_digest, snapshot_path):

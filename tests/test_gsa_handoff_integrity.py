@@ -1,4 +1,5 @@
 import gzip
+import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -75,6 +76,60 @@ def test_partial_content_range_cannot_become_complete_gsa_input(tmp_path, monkey
         source_url=json.loads(row['gsa_fastq_files'])[0]['sources'][0]['url'], output_path=str(output),
         args=native_args(tmp_path), sra_source_name='GSA', artifact_label='GSA original FASTQ', resume_existing=True)
     assert retry_delays == [1, 2]
+
+
+def test_ambiguous_snapshot_input_is_not_frozen(tmp_path):
+    path = tmp_path / 'getfastq' / 'metadata.tsv'
+    path.parent.mkdir()
+    path.write_text('run\tdata_source\trun\n0001\tgsa\tNA\n')
+    args = SimpleNamespace(metadata=str(path), out_dir=str(tmp_path), _capture_gsa_source=True)
+    with pytest.raises(ValueError, match='duplicate.*run') as exc:
+        load_metadata(args)
+    assert str(path.resolve()) in str(exc.value)
+    assert not hasattr(args, '_gsa_snapshot_source')
+    assert not (path.parent / 'gsa_input_metadata').exists()
+
+
+def test_capture_keeps_exact_source_and_all_rows_before_batching(tmp_path):
+    path = tmp_path / 'source.tsv'
+    contents = (
+        '\ufeff"run"\tdata_source\tis_sampled\tnote\r\n'
+        '0001\tgsa\tyes\t"first\trow"\r\nNA\tgsa\tyes\t\r\n'
+    ).encode('utf-8')
+    path.write_bytes(contents)
+    args = SimpleNamespace(metadata=str(path), out_dir=str(tmp_path), _capture_gsa_source=True, batch=2)
+    assert load_metadata(args).df['run'].tolist() == ['NA']
+    source = args._gsa_snapshot_source
+    assert source['digest'] == hashlib.sha256(contents).hexdigest()
+    assert source['table'][['run', 'note']].values.tolist() == [['0001', 'first\trow'], ['NA', '']]
+
+
+@pytest.mark.parametrize('contents, error', [
+    ('run\tscientific_name\n0001\tCRR0001\tSpecies one\n', 'more fields'),
+    ('run\trun\nCRR0001\tNA\n', 'duplicate.*run'),
+    ('run\tscientific_name\tscientific_name\nCRR0001\tone\ttwo\n', 'duplicate.*scientific_name'),
+])
+def test_matching_digest_does_not_allow_ambiguous_snapshot_use_or_rewrite(tmp_path, contents, error):
+    metadata = write_metadata(tmp_path, [manifest_row()])
+    args = snapshot_args(tmp_path)
+    directory = tmp_path / 'getfastq'
+    directory.mkdir()
+    snapshot = directory / 'metadata.tsv'
+    snapshot.write_text(contents)
+    state_path = directory / 'gsa_metadata_state.json'
+    state = json.dumps({'source_digest': args._gsa_snapshot_source['digest'],
+                        'snapshot_digest': hashlib.sha256(snapshot.read_bytes()).hexdigest()})
+    state_path.write_text(state)
+
+    reader = SimpleNamespace(metadata='inferred', out_dir=str(tmp_path), _prefer_gsa_snapshot=True)
+    with pytest.raises(ValueError, match=error) as exc:
+        load_metadata(reader)
+    assert str(snapshot) in str(exc.value)
+    with pytest.raises(ValueError, match=error) as exc:
+        publish_gsa_snapshot(args, metadata)
+    assert str(snapshot) in str(exc.value)
+    assert snapshot.read_text() == contents
+    assert state_path.read_text() == state
 
 
 def test_explicit_snapshot_blocks_pending_selection_like_inferred(tmp_path):

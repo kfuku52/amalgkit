@@ -952,6 +952,32 @@ def metadata_species_token_map(frame, context):
     return build_species_token_map(names, context=context)
 
 
+def read_metadata_tsv(path, *, source_bytes=None):
+    """Read lexical metadata without letting pandas choose ambiguous identifiers."""
+    # Keep literal tokens such as "NA", "N/A", and "null" intact. Individual
+    # consumers explicitly coerce the numeric columns they use.
+    options = dict(
+        sep='\t', dtype=str, keep_default_na=False, low_memory=False, encoding='utf-8',
+        compression=pandas.io.common.infer_compression(path, 'infer'),
+    )
+    with io.BytesIO(source_bytes) if source_bytes is not None else open(path, 'rb') as handle:
+        try:
+            # Read one record as data before pandas renames duplicates. Reuse
+            # the same handle even if the path is replaced during the read.
+            header = pandas.read_csv(handle, header=None, nrows=1, **options).iloc[0].tolist()
+            duplicates = [name for name in ('run', 'scientific_name') if header.count(name) > 1]
+            if duplicates:
+                raise ValueError(f"Metadata file {path} contains duplicate column names: {', '.join(duplicates)}")
+            handle.seek(0)
+            frame = pandas.read_csv(handle, header=0, **options)
+        except pandas.errors.ParserError as exc:
+            raise pandas.errors.ParserError(f'Failed to read metadata file {path}: {exc}') from exc
+    # A wider first row makes pandas silently use its leading fields as an index.
+    if not frame.empty and not isinstance(frame.index, pandas.RangeIndex):
+        raise ValueError(f'Metadata file {path} contains more fields than its header.')
+    return frame
+
+
 def load_metadata(args, dir_subcommand='metadata', batch_scope='run'):
     snapshot_df = None
     if args.metadata == 'inferred':
@@ -967,22 +993,11 @@ def load_metadata(args, dir_subcommand='metadata', batch_scope='run'):
     if not os.path.isfile(real_path):
         raise IsADirectoryError('Metadata path exists but is not a file: {}'.format(real_path))
     print('{}: Loading metadata from: {}'.format(datetime.datetime.now(), real_path), flush=True)
-    # Metadata is an annotation table first and a numeric table second. Keep
-    # literal tokens such as "NA", "N/A", and "null" intact; individual
-    # consumers explicitly coerce the numeric columns they use.
     source_bytes = None
     if getattr(args, '_capture_gsa_source', False):
         with open(real_path, 'rb') as handle:
             source_bytes = handle.read()
-    df = snapshot_df if snapshot_df is not None else pandas.read_csv(
-        io.BytesIO(source_bytes) if source_bytes is not None else real_path,
-        sep='\t',
-        header=0,
-        low_memory=False,
-        encoding='utf-8',
-        dtype=str,
-        keep_default_na=False,
-    )
+    df = snapshot_df if snapshot_df is not None else read_metadata_tsv(real_path, source_bytes=source_bytes)
     if 'run' in df.columns:
         normalized_runs = df.loc[:, 'run'].fillna('').astype(str).str.strip()
         validate_unique_run_ids(normalized_runs[normalized_runs.ne('')])
