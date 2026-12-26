@@ -618,6 +618,29 @@ def planning_run(tmp_path, monkeypatch):
     return args, log, dispatched
 
 
+@pytest.mark.parametrize('check', ['all,merg', 'merg,ALL'])
+def test_all_rejects_unknown_check_before_writes_or_dispatch(planning_run, check):
+    args, log, dispatched = planning_run
+    args.check = check
+
+    with pytest.raises(ValueError, match=r'Unknown rerun check\(s\): merg\.'):
+        rerun_main(args)
+
+    assert not pathlib.Path(args.manifest).exists()
+    assert not log.exists()
+    assert dispatched == []
+
+
+def test_all_with_known_checks_expands_in_default_order(planning_run):
+    args, _, dispatched = planning_run
+    args.check = ' MeRgE, ,ALL,quant'
+    rerun_main(args)
+
+    manifest = json.loads(pathlib.Path(args.manifest).read_text())
+    assert manifest['requested_checks'] == ['getfastq', 'index', 'quant', 'merge', 'busco', 'finalize']
+    assert dispatched == [(['SRR001'], True)]
+
+
 @pytest.mark.parametrize('destination', ['report.json', 'metadata.tsv', 'sanity/rerun_runtime.log', 'sanity'])
 def test_manifest_rejection_preserves_inputs_and_log(tmp_path, planning_run, destination):
     args, log, dispatched = planning_run

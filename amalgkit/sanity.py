@@ -1221,19 +1221,18 @@ def _print_sanity_summary(summary_rows, summary_path):
 
 
 def _resolve_requested_sanity_checks(args):
-    selected = []
-    requested_checks = [value.lower() for value in _parse_csv_option(getattr(args, 'check', None))]
-    if 'all' in requested_checks:
-        return list(SANITY_CHECK_NAMES)
-    for check_name in requested_checks:
-        if check_name not in SANITY_CHECK_NAMES:
+    selected = [value.lower() for value in _parse_csv_option(getattr(args, 'check', None))]
+    accepted = SANITY_CHECK_NAMES + ['all']
+    for check_name in selected:
+        if check_name not in accepted:
             raise ValueError(
                 'Unknown sanity check "{}". Accepted values: {}.'.format(
                     check_name,
-                    ', '.join(SANITY_CHECK_NAMES + ['all']),
+                    ', '.join(accepted),
                 )
             )
-        selected.append(check_name)
+    if 'all' in selected:
+        return list(SANITY_CHECK_NAMES)
     if bool(getattr(args, 'all', False)):
         selected.extend(SANITY_CHECK_NAMES)
     for check_name in SANITY_CHECK_NAMES:

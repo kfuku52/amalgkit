@@ -219,16 +219,17 @@ def _load_metadata_from_path(metadata_path, out_dir):
 def _resolve_requested_checks(args, report_payload):
     requested = [value.lower() for value in _parse_csv_option(getattr(args, 'check', None))]
     if requested:
-        if 'all' in requested:
-            return list(RERUN_CHECK_NAMES)
-        invalid = [name for name in requested if name not in RERUN_CHECK_NAMES]
+        accepted = RERUN_CHECK_NAMES + ['all']
+        invalid = [name for name in requested if name not in accepted]
         if invalid:
             raise ValueError(
                 'Unknown rerun check(s): {}. Accepted values: {}.'.format(
                     ', '.join(invalid),
-                    ', '.join(RERUN_CHECK_NAMES + ['all']),
+                    ', '.join(accepted),
                 )
             )
+        if 'all' in requested:
+            return list(RERUN_CHECK_NAMES)
         return list(dict.fromkeys(requested))
     summary = report_payload.get('summary', [])
     summary_checks = []

@@ -8,6 +8,7 @@ from unittest.mock import Mock
 
 from amalgkit.exceptions import AmalgkitExit
 from amalgkit.sanity import (
+    SANITY_CHECK_NAMES,
     _build_sanity_summary_row,
     _validate_fastq_file,
     _validate_nonempty_table,
@@ -1075,10 +1076,11 @@ class TestSanityMain:
         with pytest.raises(NotADirectoryError, match='Sanity output path exists but is not a directory'):
             sanity_main(args)
 
-    def test_defaults_to_all_checks_and_writes_summary(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize('check', [None, 'MeRgE ALL,,quant'])
+    def test_runs_all_checks_and_writes_summary(self, tmp_path, monkeypatch, check):
         out_dir = tmp_path / 'out'
         out_dir.mkdir()
-        args = make_sanity_args(tmp_path, out_dir=str(out_dir))
+        args = make_sanity_args(tmp_path, out_dir=str(out_dir), check=check)
         metadata = Metadata.from_DataFrame(pandas.DataFrame({
             'scientific_name': ['Sp1'],
             'run': ['SRR001'],
@@ -1240,6 +1242,19 @@ class TestSanityMain:
         runner = Mock(return_value=(_build_sanity_summary_row('quant', 'runs', ['0001'], [], tmp_path), []))
         monkeypatch.setattr('amalgkit.sanity.run_sanity_check_quant', runner)
         return make_sanity_args(tmp_path, metadata=str(metadata), check='quant'), output_dir, runner
+
+    @pytest.mark.parametrize('check', ['all,merg', 'merg,ALL'])
+    def test_all_rejects_unknown_check_before_writes_or_dispatch(self, destination_run, monkeypatch, check):
+        args, output_dir, runner = destination_run
+        args.check = check
+        for name in SANITY_CHECK_NAMES:
+            monkeypatch.setattr(f'amalgkit.sanity.run_sanity_check_{name}', runner)
+
+        with pytest.raises(ValueError, match='Unknown sanity check "merg"'):
+            sanity_main(args)
+
+        runner.assert_not_called()
+        assert {p.name: p.read_text() for p in output_dir.iterdir()} == {'sanity_summary.tsv': 'old summary'}
 
     @pytest.mark.parametrize('filename', ['sanity_report.json', 'sanity_runtime.log', 'sanity_issues.tsv'])
     def test_output_link_rejected_before_read_or_replacement(self, destination_run, tmp_path, capsys, filename):
