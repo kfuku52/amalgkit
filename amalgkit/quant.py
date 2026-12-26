@@ -49,7 +49,7 @@ from amalgkit.metadata_utils import (
     metadata_species_token_map,
 )
 from amalgkit.output_utils import atomic_output_path
-from amalgkit.output_contracts import validate_quant_output_files
+from amalgkit.output_contracts import inspect_quant_output_files, read_quant_run_info_json, validate_quant_output_files
 from amalgkit.parallel_utils import (
     is_auto_parallel_option,
     raise_task_failures,
@@ -230,16 +230,20 @@ def validate_quant_outputs(sra_id, output_dir):
 
 def quant_output_exists(sra_id, output_dir):
     is_valid, validation_error = validate_quant_outputs(sra_id=sra_id, output_dir=output_dir)
-    if is_valid:
+    _report_quant_output(sra_id, output_dir, validation_error)
+    return is_valid
+
+
+def _report_quant_output(sra_id, output_dir, validation_error):
+    if validation_error:
+        print(validation_error)
+    else:
         print(
             'Validated quant output files: {}, {}'.format(
                 os.path.join(output_dir, sra_id + '_abundance.tsv'),
                 os.path.join(output_dir, sra_id + '_run_info.json'),
             )
         )
-        return True
-    print(validation_error)
-    return False
 
 
 def _normalize_metadata_text(value):
@@ -579,12 +583,17 @@ def _fragment_reuse_layout(args, row, sra_id, output_dir, stored, runtime_contex
 
 def check_fragment_model_reuse(args, metadata, sra_id, output_dir, backend=None, runtime_context=None):
     """Check settings before skipping a completed run, including retired FASTQs."""
+    return _check_fragment_model_reuse(args, metadata, sra_id, output_dir, backend, runtime_context, info=None)
+
+
+def _check_fragment_model_reuse(args, metadata, sra_id, output_dir, backend, runtime_context, info):
     validate_fragment_args(args)
     sra_id = validate_safe_path_component(sra_id, label='run ID')
     row = metadata.df.loc[get_metadata_row_index_by_run(metadata, sra_id)].to_dict()
     records = fragment_file_records(args, set(metadata.df['run'].astype(str).str.strip()))
-    with open(os.path.join(output_dir, sra_id + '_run_info.json'), encoding='utf-8') as handle:
-        info = json.load(handle)
+    if info is None:
+        with open(os.path.join(output_dir, sra_id + '_run_info.json'), encoding='utf-8') as handle:
+            info = json.load(handle)
     if not isinstance(info, dict):
         raise ValueError('Run {}: invalid quant run-info JSON.'.format(sra_id))
     if backend is None and isinstance(runtime_context, QuantRuntimeContext):
@@ -1396,15 +1405,41 @@ def _quant_identity_cache(args):
     return cache
 
 
+def _check_quant_run_identity(sra_id, info):
+    """A valid foreign identity requires explicit redo, even with a missing table."""
+    if info is None or INPUT_PROVENANCE_KEY not in info:
+        return
+    run = info[INPUT_PROVENANCE_KEY]['run']
+    if run != sra_id:
+        raise ValueError('Run {}: existing quant output belongs to run {}; use --redo yes.'.format(sra_id, run))
+
+
+def _preflight_quant_runs(args, tasks):
+    """Reject conflicts before tool or index setup. Recheck under the run lock."""
+    root = os.path.join(args.out_dir, 'quant')
+    if getattr(args, 'redo', False) or not os.path.isdir(root):
+        return
+    for sra_id, _ in tasks:
+        # The locked path performs the directory-wide alias check.
+        output_dir = safe_join_component(root, sra_id, label='run ID', check_alias=False)
+        path = os.path.join(output_dir, sra_id + '_run_info.json')
+        if os.path.isfile(path):
+            info, _ = read_quant_run_info_json(path)
+            _check_quant_run_identity(sra_id, info)
+
+
 def check_quant_input_reuse(args, metadata, sra_id, output_dir, index):
     with open(os.path.join(output_dir, sra_id + '_run_info.json'), encoding='utf-8') as handle:
         info = json.load(handle)
+    return _check_quant_input_reuse(args, metadata, sra_id, output_dir, index, info)
+
+
+def _check_quant_input_reuse(args, metadata, sra_id, output_dir, index, info):
     stored = info.get(INPUT_PROVENANCE_KEY)
     error = validate_quant_provenance(stored)
     if error:
         raise ValueError('Run {}: existing output has unknown or invalid input/reference provenance; use --redo yes. {}'.format(sra_id, error))
-    if stored['run'] != sra_id:
-        raise ValueError('Run {}: existing quant output belongs to run {}; use --redo yes.'.format(sra_id, stored['run']))
+    _check_quant_run_identity(sra_id, info)
     cache = _quant_identity_cache(args)
     if file_identity(index, cache) != stored['index']:
         raise ValueError('Run {}: reference index differs from existing output; use --redo yes.'.format(sra_id))
@@ -1446,23 +1481,29 @@ def _run_quant_unlocked(
     output_dir = safe_join_component(quant_root, sra_id, label='run ID')
     if os.path.exists(output_dir) and (not os.path.isdir(output_dir)):
         raise NotADirectoryError('Quant run output path exists but is not a directory: {}'.format(output_dir))
-    if getattr(args, '_preserve_quant_settings', False) and os.path.isfile(os.path.join(output_dir, sra_id + '_run_info.json')):
+    info, validation_error = inspect_quant_output_files(sra_id, output_dir)
+    if not args.redo:
+        _check_quant_run_identity(sra_id, info)
+    preserve_settings = getattr(args, '_preserve_quant_settings', False)
+    if preserve_settings and (info is not None or os.path.isfile(os.path.join(output_dir, sra_id + '_run_info.json'))):
         # Run under the same run lock as output replacement, even if abundance
         # is damaged. A generic repair must not discard prior fragment settings.
         try:
-            check_fragment_model_reuse(args, metadata, sra_id, output_dir, backend=backend, runtime_context=runtime_context)
+            _check_fragment_model_reuse(args, metadata, sra_id, output_dir, backend, runtime_context, info)
         except ValueError as exc:
             raise ValueError(
                 'Run {}: rerun cannot safely recover prior quant settings. Run amalgkit quant directly '
                 'with the intended fragment settings and --redo yes. {}'.format(sra_id, exc)
             ) from exc
-    is_quant_output_available = quant_output_exists(sra_id, output_dir)
+    _report_quant_output(sra_id, output_dir, validation_error)
+    is_quant_output_available = not validation_error
     if is_quant_output_available:
         if args.redo:
             print('The output will be overwritten. Set "--redo no" to not overwrite results.')
         else:
-            check_fragment_model_reuse(args, metadata, sra_id, output_dir, backend=backend, runtime_context=runtime_context)
-            check_quant_input_reuse(args, metadata, sra_id, output_dir, index)
+            if not preserve_settings:
+                _check_fragment_model_reuse(args, metadata, sra_id, output_dir, backend, runtime_context, info)
+            _check_quant_input_reuse(args, metadata, sra_id, output_dir, index, info)
             print('Continued. The output will not be overwritten. If you want to overwrite the results, set "--redo yes".')
             return
     output_dir_getfastq = safe_join_existing_input_component(
@@ -2108,6 +2149,7 @@ def run_quant_for_sra(args, metadata, sra_id, sci_name, runtime_context=None):
         kind = 'FASTA' if uses_fasta else 'index'
         print('Using pre-resolved {}: {}'.format(kind, index))
     else:
+        _preflight_quant_runs(args, [(sra_id, sci_name)])
         print('Looking for index folder in {}'.format(args.out_dir))
         index = _get_index_for_backend(
             args,
@@ -2417,6 +2459,7 @@ def quant_main(args):
     if has_fragment_file:
         metadata = apply_metadata_batch(metadata, metadata_args)
     tasks = build_quant_tasks(metadata)
+    _preflight_quant_runs(metadata_args, tasks)
     threads, jobs, _ = resolve_thread_worker_allocation(
         requested_threads=requested_threads,
         requested_workers=requested_workers,

@@ -7,7 +7,15 @@ import pytest
 
 from amalgkit.fragment_length import PROVENANCE_KEY as FRAGMENT_KEY
 from amalgkit.metadata_utils import Metadata
-from amalgkit.quant import resolve_run_fragment_model, run_quant
+from amalgkit.output_contracts import validate_quant_output_files
+from amalgkit.quant import (
+    quant_main,
+    quant_output_exists,
+    resolve_run_fragment_model,
+    run_quant,
+    run_quant_for_sra,
+    validate_quant_outputs,
+)
 from amalgkit.quant_provenance import PROVENANCE_KEY, validate_quant_provenance
 
 
@@ -103,8 +111,8 @@ def test_legacy_output_remains_readable_but_requires_redo(completed_quant):
     info = json.loads(path.read_text())
     del info[PROVENANCE_KEY]
     path.write_text(json.dumps(info))
-    from amalgkit.output_contracts import validate_quant_output_files
-    assert validate_quant_output_files('R1', str(fixture.output))[0]
+    assert validate_quant_output_files('R1', str(fixture.output)) == (True, '')
+    assert quant_output_exists('R1', str(fixture.output))
     with pytest.raises(ValueError, match='unknown or invalid input/reference provenance.*--redo yes'):
         rerun(fixture)
 
@@ -125,12 +133,34 @@ def test_mutation_during_quant_rolls_back(completed_quant, monkeypatch, changed)
     assert (fixture.output / 'R1_run_info.json').read_bytes() == original
 
 
-def test_run_identity_is_lexical(completed_quant):
-    path = completed_quant.output / 'R1_run_info.json'
+def record_run(path, run):
     info = json.loads(path.read_text())
-    info[PROVENANCE_KEY]['run'] = 'r1'
-    info[PROVENANCE_KEY]['inputs'][0]['name'] = 'r1.fastq'
+    info[PROVENANCE_KEY]['run'] = run
+    info[PROVENANCE_KEY]['inputs'][0]['name'] = run + '.fastq'
+    assert validate_quant_provenance(info[PROVENANCE_KEY]) == ''
     path.write_text(json.dumps(info))
+
+
+@pytest.mark.parametrize('expected,foreign', [('0001', '1'), ('NA', 'na')])
+def test_output_files_require_exact_run_identity(completed_quant, expected, foreign):
+    output = completed_quant.output
+    path = output / (expected + '_run_info.json')
+    (output / 'R1_run_info.json').rename(path)
+    (output / 'R1_abundance.tsv').rename(output / (expected + '_abundance.tsv'))
+    record_run(path, expected)
+    assert validate_quant_output_files(expected, str(output)) == (True, '')
+    assert quant_output_exists(expected, str(output))
+
+    record_run(path, foreign)
+    valid, error = validate_quant_output_files(expected, str(output))
+    assert not valid
+    assert f"records run {foreign!r}, expected {expected!r}" in error
+    assert validate_quant_outputs(expected, str(output)) == (False, error)
+    assert not quant_output_exists(expected, str(output))
+
+
+def test_run_identity_is_lexical(completed_quant):
+    record_run(completed_quant.output / 'R1_run_info.json', 'r1')
     from amalgkit.merge import collect_quant_models
     from amalgkit.sanity import _validate_quant_content
     errors = _validate_quant_content('R1', str(completed_quant.output.parent), str(completed_quant.output / 'absent'))
@@ -139,6 +169,89 @@ def test_run_identity_is_lexical(completed_quant):
         collect_quant_models(['R1'], [str(completed_quant.output / 'R1_abundance.tsv')])
     with pytest.raises(ValueError, match='belongs to run r1'):
         rerun(completed_quant)
+
+
+@pytest.mark.parametrize('entry', ['run', 'repair', 'damaged_info', 'task', 'main'])
+def test_foreign_run_stops_before_writes_or_execution(completed_quant, monkeypatch, entry):
+    fixture = completed_quant
+    fixture.args.clean_fastq = True
+    path = fixture.output / 'R1_run_info.json'
+    record_run(path, 'r1')
+    if entry == 'repair':
+        fixture.args._preserve_quant_settings = True
+        (fixture.output / 'R1_abundance.tsv').unlink()
+    elif entry == 'damaged_info':
+        info = json.loads(path.read_text())
+        del info['p_pseudoaligned']
+        path.write_text(json.dumps(info))
+
+    def snapshot():
+        return {path: (path.stat().st_mtime_ns, path.read_bytes())
+                for folder in (fixture.output, fixture.reads.parent) for path in folder.iterdir()}
+
+    def unexpected(*args, **kwargs):
+        pytest.fail('Foreign run reached tool setup, output staging or FASTQ cleanup')
+
+    before = snapshot()
+    monkeypatch.setattr('amalgkit.quant.load_metadata', lambda args: fixture.data)
+    for name in ('check_quant_dependencies', '_get_index_for_backend', 'staged_output_dir',
+                 '_safely_remove_quant_fastq_files'):
+        monkeypatch.setattr('amalgkit.quant.' + name, unexpected)
+    with pytest.raises(ValueError, match='belongs to run r1.*--redo yes'):
+        if entry == 'main':
+            quant_main(fixture.args)
+        elif entry == 'task':
+            run_quant_for_sra(fixture.args, fixture.data, 'R1', 'Species A')
+        else:
+            rerun(fixture)
+    assert len(fixture.calls) == 1
+    assert snapshot() == before
+
+
+def test_run_identity_is_rechecked_after_preflight(completed_quant, monkeypatch):
+    fixture = completed_quant
+    path = fixture.output / 'R1_run_info.json'
+
+    def resolve_index(*args, **kwargs):
+        record_run(path, 'r1')
+        return str(fixture.index)
+
+    monkeypatch.setattr('amalgkit.quant._get_index_for_backend', resolve_index)
+    with pytest.raises(ValueError, match='belongs to run r1.*--redo yes'):
+        run_quant_for_sra(fixture.args, fixture.data, 'R1', 'Species A')
+    assert len(fixture.calls) == 1
+    assert json.loads(path.read_text())[PROVENANCE_KEY]['run'] == 'r1'
+
+
+def test_explicit_redo_replaces_foreign_run(completed_quant, monkeypatch):
+    fixture = completed_quant
+    path = fixture.output / 'R1_run_info.json'
+    record_run(path, 'r1')
+    fixture.args.redo = True
+    monkeypatch.setattr('amalgkit.quant.load_metadata', lambda args: fixture.data)
+    monkeypatch.setattr('amalgkit.quant.check_quant_dependencies', lambda *args: None)
+    monkeypatch.setattr('amalgkit.quant.get_index', lambda *args, **kwargs: str(fixture.index))
+    quant_main(fixture.args)
+    assert len(fixture.calls) == 2
+    assert json.loads(path.read_text())[PROVENANCE_KEY]['run'] == 'R1'
+    assert quant_output_exists('R1', str(fixture.output))
+
+
+@pytest.mark.parametrize('damage', ['missing_table', 'invalid_json', 'invalid_provenance'])
+def test_damaged_output_can_be_rebuilt_without_redo(completed_quant, damage):
+    fixture = completed_quant
+    path = fixture.output / 'R1_run_info.json'
+    if damage == 'missing_table':
+        (fixture.output / 'R1_abundance.tsv').unlink()
+    elif damage == 'invalid_json':
+        path.write_text('{')
+    else:
+        info = json.loads(path.read_text())
+        info[PROVENANCE_KEY]['run'] = 'r1'  # Inconsistent with the recorded FASTQ name.
+        path.write_text(json.dumps(info))
+    rerun(fixture)
+    assert len(fixture.calls) == 2
+    assert quant_output_exists('R1', str(fixture.output))
 
 
 @pytest.mark.parametrize('field,value', [('run', ''), ('run', '../R1'), ('inputs', []),

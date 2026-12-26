@@ -6,6 +6,7 @@ import json
 import math
 import os
 from collections.abc import Iterable, Sequence
+from typing import Any
 
 import numpy
 import pandas
@@ -248,17 +249,40 @@ def validate_nonempty_table(
 
 def validate_quant_run_info_json(path: str, *, expected_run: str | None = None) -> str:
     """Return an error string unless a quant run-info JSON is well formed."""
+    _, error = read_quant_run_info_json(path, expected_run=expected_run)
+    return error
+
+
+def read_quant_run_info_json(path: str, *, expected_run: str | None = None) -> tuple[dict[str, Any] | None, str]:
+    """Retain valid ownership evidence even if other fields fail validation."""
     try:
         with open(path, encoding="utf-8") as handle:
             payload = json.load(handle)
     except Exception as exc:
-        return f"Failed to read quant run info JSON: {exc}"
-    return validate_quant_run_info(payload, expected_run=expected_run)
+        return None, f"Failed to read quant run info JSON: {exc}"
+    return _check_quant_run_info(payload, expected_run)
 
 
 def validate_quant_run_info(payload: object, *, expected_run: str | None = None) -> str:
+    _, error = _check_quant_run_info(payload, expected_run)
+    return error
+
+
+def _check_quant_run_info(payload: object, expected_run: str | None) -> tuple[dict[str, Any] | None, str]:
     if not isinstance(payload, dict):
-        return "quant run info JSON must contain an object."
+        return None, "quant run info JSON must contain an object."
+    if INPUT_PROVENANCE_KEY in payload:
+        provenance = payload[INPUT_PROVENANCE_KEY]
+        error = validate_quant_provenance(provenance)
+        if error:
+            return None, error
+        run = provenance["run"]
+        if expected_run is not None and run != expected_run:
+            return payload, f"Quant provenance records run {run!r}, expected {expected_run!r}."
+    return payload, _validate_quant_run_info_fields(payload)
+
+
+def _validate_quant_run_info_fields(payload: dict[str, Any]) -> str:
     if "p_pseudoaligned" not in payload:
         return 'quant run info JSON is missing "p_pseudoaligned".'
     try:
@@ -270,27 +294,27 @@ def validate_quant_run_info(payload: object, *, expected_run: str | None = None)
     if not math.isfinite(value) or value < 0.0 or value > 100.0:
         return f'quant run info JSON has out-of-range "p_pseudoaligned": {value}'
     if PROVENANCE_KEY in payload:
-        error = validate_fragment_provenance(payload[PROVENANCE_KEY])
-        if error:
-            return error
-    if INPUT_PROVENANCE_KEY in payload:
-        provenance = payload[INPUT_PROVENANCE_KEY]
-        error = validate_quant_provenance(provenance)
-        if error:
-            return error
-        if expected_run is not None and provenance["run"] != expected_run:
-            return f"Quant provenance records run {provenance['run']!r}, expected {expected_run!r}."
+        return validate_fragment_provenance(payload[PROVENANCE_KEY])
     return ""
 
 
 def validate_quant_output_files(sra_id: str, output_dir: str) -> tuple[bool, str]:
     """Validate the abundance TSV and run-info JSON produced for one run."""
+    _, error = inspect_quant_output_files(sra_id, output_dir)
+    return not error, error
+
+
+def inspect_quant_output_files(sra_id: str, output_dir: str) -> tuple[dict[str, Any] | None, str]:
+    """Keep the recorded identity available to the producer even if the table is damaged."""
     abundance_path = os.path.join(output_dir, sra_id + "_abundance.tsv")
     run_info_path = os.path.join(output_dir, sra_id + "_run_info.json")
-    if not os.path.isfile(abundance_path) or os.path.getsize(abundance_path) <= 0:
-        return False, f"Missing or empty quant abundance table: {abundance_path}"
     if not os.path.isfile(run_info_path) or os.path.getsize(run_info_path) <= 0:
-        return False, f"Missing or empty quant run-info JSON: {run_info_path}"
+        return None, f"Missing or empty quant run-info JSON: {run_info_path}"
+    info, error = read_quant_run_info_json(run_info_path, expected_run=sra_id)
+    if error:
+        return info, error
+    if not os.path.isfile(abundance_path) or os.path.getsize(abundance_path) <= 0:
+        return info, f"Missing or empty quant abundance table: {abundance_path}"
 
     error = validate_nonempty_table(
         abundance_path,
@@ -298,9 +322,4 @@ def validate_quant_output_files(sra_id: str, output_dir: str) -> tuple[bool, str
         context=f"quant abundance table {abundance_path}",
         numeric_nonnegative_columns=QUANT_ABUNDANCE_NUMERIC_COLUMNS,
     )
-    if error:
-        return False, error
-    error = validate_quant_run_info_json(run_info_path)
-    if error:
-        return False, error
-    return True, ""
+    return info, error
