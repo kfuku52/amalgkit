@@ -1,6 +1,7 @@
+from concurrent.futures import wait
 from contextlib import nullcontext
 import threading
-import time
+import traceback
 
 import numpy
 import pandas
@@ -141,19 +142,44 @@ class TestRunTasksWithOptionalThreads:
         assert failures[0][0] == 3
         assert isinstance(failures[0][1], ValueError)
 
-    def test_parallel_converts_system_exit_to_failure(self):
+    @pytest.mark.parametrize('max_workers, stop', [(1, False), (2, False), (2, True)])
+    def test_system_exit_preserves_cause_and_worker_traceback(self, max_workers, stop):
+        original = SystemExit(2)
+
         def worker(x):
             if x == 2:
-                raise SystemExit(2)
+                raise original
             return x
 
-        results, failures = run_tasks_with_optional_threads([1, 2], worker, max_workers=2)
+        results, failures = run_tasks_with_optional_threads(
+            [1, 2], worker, max_workers=max_workers, stop_scheduling_on_failure=stop,
+        )
 
         assert results == {1: 1}
         assert len(failures) == 1
-        assert failures[0][0] == 2
-        assert isinstance(failures[0][1], RuntimeError)
-        assert 'Task requested exit with code 2.' in str(failures[0][1])
+        task, failure = failures[0]
+        assert task == 2
+        assert isinstance(failure, RuntimeError)
+        assert str(failure) == 'Task requested exit with code 2.'
+        with pytest.raises(RuntimeError, match='^workflow failed$') as exc_info:
+            raise_task_failures(failures, 'workflow failed')
+
+        group = exc_info.value.__cause__
+        assert isinstance(group, ExceptionGroup)
+        assert group.exceptions == (failure,)
+        assert failure.__cause__ is original
+        assert traceback.extract_tb(original.__traceback__)[-1].name == 'worker'
+        assert traceback.extract_tb(failure.__traceback__)[-1].name == 'worker'
+
+    @pytest.mark.parametrize('max_workers, stop', [(1, False), (2, False), (2, True)])
+    def test_keyboard_interrupt_propagates(self, max_workers, stop):
+        def worker(x):
+            raise KeyboardInterrupt
+
+        with pytest.raises(KeyboardInterrupt):
+            run_tasks_with_optional_threads(
+                [1, 2], worker, max_workers=max_workers, stop_scheduling_on_failure=stop,
+            )
 
     def test_accepts_string_max_workers(self):
         results, failures = run_tasks_with_optional_threads([1, 2], lambda x: x * 2, max_workers='2')
@@ -169,10 +195,18 @@ class TestRunTasksWithOptionalThreads:
         with pytest.raises(ValueError, match='max_workers must be an integer'):
             run_tasks_with_optional_threads([1], lambda x: x, max_workers='two')
 
-    def test_stop_on_failure_does_not_start_more_tasks_and_keeps_inflight_results(self):
+    def test_stop_on_failure_does_not_start_more_tasks_and_keeps_inflight_results(self, monkeypatch):
         started = []
         started_lock = threading.Lock()
         both_started = threading.Barrier(2)
+        failure_observed = threading.Event()
+
+        def wait_for_failure(futures, *, return_when):
+            batch = wait(futures, return_when=return_when)
+            failure_observed.set()
+            return batch
+
+        monkeypatch.setattr('amalgkit.parallel_utils.wait', wait_for_failure)
 
         def worker(x):
             with started_lock:
@@ -180,7 +214,7 @@ class TestRunTasksWithOptionalThreads:
             both_started.wait(timeout=1)
             if x == 1:
                 raise RuntimeError('stop')
-            time.sleep(0.02)
+            assert failure_observed.wait(timeout=5)
             return x
 
         results, failures = run_tasks_with_optional_threads(
@@ -206,19 +240,43 @@ class TestRunTasksWithOptionalThreads:
         assert results == {}
         assert [task for task, _exc in failures] == [1]
 
-    def test_parallel_failure_order_follows_input_order(self):
-        def worker(value):
-            if value == 1:
-                time.sleep(0.02)
-            raise ValueError('bad {}'.format(value))
+    @pytest.mark.parametrize('max_workers, stop', [(1, False), (3, False), (3, True)])
+    def test_failures_follow_input_occurrences(self, monkeypatch, max_workers, stop):
+        class Label(str):
+            pass
 
-        _results, failures = run_tasks_with_optional_threads(
-            [1, 2],
-            worker,
-            max_workers=2,
+        tasks = [Label('a'), Label('b'), Label('a')]
+        for index, task in enumerate(tasks):
+            task.error = ValueError(f'failure {index}')
+
+        def worker(task):
+            raise task.error
+
+        # Let every submitted task finish, then report completions in reverse submission order.
+        def reverse_completed(futures):
+            wait(futures)
+            return reversed(list(futures))
+
+        def wait_in_reverse(futures, *, return_when):
+            return reverse_completed(futures), set()
+
+        monkeypatch.setattr('amalgkit.parallel_utils.as_completed', reverse_completed)
+        monkeypatch.setattr('amalgkit.parallel_utils.wait', wait_in_reverse)
+        results, failures = run_tasks_with_optional_threads(
+            tasks, worker, max_workers=max_workers, stop_scheduling_on_failure=stop,
         )
 
-        assert [task for task, _exc in failures] == [1, 2]
+        assert results == {}
+        assert failures == [(task, task.error) for task in tasks]
+        with pytest.raises(ValueError, match='^workflow failed$') as exc_info:
+            raise_task_failures(failures, 'workflow failed', error_type=ValueError)
+
+        assert exc_info.value.failures == tuple(failures)
+        group = exc_info.value.__cause__
+        assert isinstance(group, ExceptionGroup)
+        assert group.exceptions == tuple(task.error for task in tasks)
+        for task in tasks:
+            assert f'Parallel task: {task!r}' in task.error.__notes__
 
     def test_summary_error_retains_original_exceptions_as_cause(self):
         original = ValueError('root cause')

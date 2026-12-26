@@ -6,15 +6,18 @@ from typing import Any
 from amalgkit.logging_utils import get_logger
 
 
-def _sort_failures_by_task_order(failures, task_order):
-    order_by_task: dict[Any, int] = {}
-    for index, task in enumerate(task_order):
-        order_by_task.setdefault(task, index)
-    return sorted(failures, key=lambda failure: order_by_task.get(failure[0], len(task_order)))
+def _task_exception(exc: Exception | SystemExit) -> Exception:
+    if not isinstance(exc, SystemExit):
+        return exc
+    failure = RuntimeError(f"Task requested exit with code {exc.code}.").with_traceback(exc.__traceback__)
+    failure.__cause__ = exc
+    return failure
 
 
-def _finish_task_batch(results, failures, tasks):
-    ordered_failures = _sort_failures_by_task_order(failures, tasks)
+def _finish_task_batch(results, failures_by_index, tasks):
+    ordered_failures = (
+        [(tasks[i], failures_by_index[i]) for i in sorted(failures_by_index)] if failures_by_index else []
+    )
     get_logger("parallel").debug(
         "task_batch_end",
         extra={
@@ -53,7 +56,7 @@ def run_tasks_with_optional_threads(
     fail_fast=False,
     stop_scheduling_on_failure=None,
 ):
-    """Run tasks and return completed results plus failures.
+    """Run tasks and return completed results plus failures in input occurrence order.
 
     ``stop_scheduling_on_failure`` stops submitting new work after the first
     observed failure. Already-running threads cannot be terminated safely, so
@@ -66,7 +69,7 @@ def run_tasks_with_optional_threads(
         extra={"event": "task_batch_start", "task_count": len(tasks)},
     )
     results: dict[Any, Any] = {}
-    failures: list[tuple[Any, Exception]] = []
+    failures: dict[int, Exception] = {}
     if stop_scheduling_on_failure is None:
         stop_after_failure = bool(fail_fast)
     else:
@@ -87,53 +90,49 @@ def run_tasks_with_optional_threads(
         if worker_limit <= 1:
             worker_limit = 1
     if (worker_limit <= 1) or (len(tasks) <= 1):
-        for task in tasks:
+        for index, task in enumerate(tasks):
             try:
                 results[task] = task_fn(task)
-            except SystemExit as exc:
-                failures.append((task, RuntimeError(f"Task requested exit with code {exc.code}.")))
-            except Exception as exc:
-                failures.append((task, exc))
+            except (Exception, SystemExit) as exc:
+                failures[index] = _task_exception(exc)
             if stop_after_failure and failures:
                 break
         return _finish_task_batch(results, failures, tasks)
     worker_count = min(worker_limit, len(tasks))
     if stop_after_failure:
-        task_iter = iter(tasks)
+        task_iter = enumerate(tasks)
         with ThreadPoolExecutor(max_workers=worker_count) as executor:
-            futures = {executor.submit(task_fn, task): task for task in itertools.islice(task_iter, worker_count)}
+            futures = {
+                executor.submit(task_fn, task): index for index, task in itertools.islice(task_iter, worker_count)
+            }
             stop_submitting = False
             while futures:
                 completed, _pending = wait(futures, return_when=FIRST_COMPLETED)
                 completed_without_failure = 0
                 for future in completed:
-                    task = futures.pop(future)
+                    index = futures.pop(future)
                     try:
-                        results[task] = future.result()
+                        results[tasks[index]] = future.result()
                         completed_without_failure += 1
-                    except SystemExit as exc:
-                        failures.append((task, RuntimeError(f"Task requested exit with code {exc.code}.")))
-                    except Exception as exc:
-                        failures.append((task, exc))
+                    except (Exception, SystemExit) as exc:
+                        failures[index] = _task_exception(exc)
                 if failures and not stop_submitting:
                     stop_submitting = True
-                    for future, task in list(futures.items()):
+                    for future in list(futures):
                         if future.cancel():
                             futures.pop(future)
                 if not stop_submitting:
-                    for task in itertools.islice(task_iter, completed_without_failure):
-                        futures[executor.submit(task_fn, task)] = task
+                    for index, task in itertools.islice(task_iter, completed_without_failure):
+                        futures[executor.submit(task_fn, task)] = index
         return _finish_task_batch(results, failures, tasks)
     with ThreadPoolExecutor(max_workers=worker_count) as executor:
-        futures = {executor.submit(task_fn, task): task for task in tasks}
+        futures = {executor.submit(task_fn, task): index for index, task in enumerate(tasks)}
         for future in as_completed(futures):
-            task = futures[future]
+            index = futures[future]
             try:
-                results[task] = future.result()
-            except SystemExit as exc:
-                failures.append((task, RuntimeError(f"Task requested exit with code {exc.code}.")))
-            except Exception as exc:
-                failures.append((task, exc))
+                results[tasks[index]] = future.result()
+            except (Exception, SystemExit) as exc:
+                failures[index] = _task_exception(exc)
     return _finish_task_batch(results, failures, tasks)
 
 
