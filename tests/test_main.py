@@ -43,6 +43,73 @@ def test_main_default_error_output_remains_concise(monkeypatch, capsys):
     assert stderr == 'ERROR: diagnostic failure\n'
 
 
+@pytest.mark.parametrize('link', ['symlink', 'hardlink'])
+def test_log_alias_preserves_data_and_previous_logger(tmp_path, capsys, link):
+    rules = tmp_path / 'rules.tsv'
+    rules.write_bytes(b'original\n')
+    alias = tmp_path / 'events.jsonl'
+    if link == 'symlink':
+        alias.symlink_to(rules)
+    else:
+        alias.hardlink_to(rules)
+    previous = tmp_path / 'previous.jsonl'
+    logger = configure_logging(log_file=str(previous))
+    try:
+        assert main_module.main([
+            'amalgkit', '--log_file', str(alias), 'select', '--out_dir', str(tmp_path),
+            '--select_rules_tsv', str(rules),
+        ]) == 1
+        logger.info('still active')
+    finally:
+        configure_logging()
+
+    captured = capsys.readouterr()
+    assert captured.out == ''
+    assert '--select_rules_tsv' in captured.err
+    assert alias.samefile(rules) and rules.read_bytes() == b'original\n'
+    assert json.loads(previous.read_text(encoding='utf-8'))['message'] == 'still active'
+
+
+@pytest.mark.parametrize('command, option, value, log', [
+    ('sanity', '--metadata', 'report', 'report'),
+    ('metadata', '--species_tsv', 'inferred', 'inferred'),
+    ('select', '--manifest_tsv', 'none', 'none'),
+    ('select', '--summary_tsv', 'café.tsv', 'CAFE\u0301.TSV'),
+    ('rerun', '--manifest', ' plans/new.json ', 'plans/new.json'),
+    ('integrate', '--output_metadata', 'tables/new.tsv', 'tables/new.tsv'),
+])
+def test_log_collision_before_creating_paths(tmp_path, monkeypatch, capsys, command, option, value, log):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv('HOME', str(tmp_path))
+    assert main_module.main(['amalgkit', '--log_file', '~/unused/../' + log, command, option, value]) == 1
+    assert not list(tmp_path.iterdir())
+    captured = capsys.readouterr()
+    assert captured.out == ''
+    assert option in captured.err
+
+
+@pytest.mark.parametrize('filename, report', [
+    ('events.jsonl', 'report.json'),
+    ('inferred', 'inferred'),
+    ('report', 'inferred'),
+    ('none', 'inferred'),
+])
+def test_rerun_allows_distinct_log_and_literal_sentinel_names(tmp_path, monkeypatch, filename, report):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr('amalgkit.rerun.rerun_main', lambda args: None)
+    log = tmp_path / filename
+    log.write_text('{"event":"previous"}\n', encoding='utf-8')
+    try:
+        assert main_module.main([
+            'amalgkit', '--log_file', filename, 'rerun', '--report', report,
+            '--metadata', 'report', '--manifest', 'none',
+        ]) == 0
+    finally:
+        configure_logging()
+    records = [json.loads(line) for line in log.read_text(encoding='utf-8').splitlines()]
+    assert [record['event'] for record in records] == ['previous', 'command_start', 'command_end']
+
+
 def test_main_reports_nested_task_notes_in_order(monkeypatch, capsys):
     output = OSError('raw output error')
     output.add_note('Output rollback failed: https://guest@example.org/backup?page=2#section3')

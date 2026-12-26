@@ -49,11 +49,38 @@ an existing `select_rules.tsv`. Nonzero command exits and exceptions log
 at `WARNING`.
 
 An invalid level or misplaced global option gives a usage error (exit 2).
-If the log path is a directory or the file cannot be opened for writing,
-AMALGKIT reports `ERROR: Cannot configure logging` on stderr and exits with
-status 1 before the command starts. Use `--debug` before the command to
-print a full traceback on stderr for unexpected errors, including log setup
-failures.
+If the log path conflicts with an explicit data file, is a directory or
+cannot be opened for writing, AMALGKIT reports `ERROR: Cannot configure logging`
+on stderr and exits with status 1 before the command starts. Use `--debug`
+before the command to print a full traceback on stderr for unexpected errors,
+including log setup failures.
+
+Before creating directories or opening `--log_file`, AMALGKIT checks the
+following explicitly named files for conflicts.
+
+| Command | File options | Values that do not name a file directly |
+| --- | --- | --- |
+| All commands accepting metadata | `--metadata` | `inferred`, also `report` in `rerun` |
+| `metadata`, `select` | `--species_tsv` | — |
+| `metadata` | `--organ_terms_tsv` | — |
+| `select` | `--select_rules_tsv`, `--summary_tsv`, `--queue_tsv`, `--manifest_tsv` | `inferred` |
+| `getfastq` | `--id_list`, `--contam_filter_db` | `inferred` for `--contam_filter_db` only |
+| `quant` | `--fragment_length_file`, `--verified_fastq_proof` | — |
+| `busco` | `--fasta` | — |
+| `cstmm`, `csfilter` | `--orthogroup_table` | — |
+| `finalize` | `--ruvseq_control_file` | — |
+| `integrate` | `--output_metadata` | — |
+| `rerun` | `--report`, `--manifest` | `inferred` for both, `none` for `--manifest` only |
+
+The check resolves symbolic links and detects existing hard links. If either
+path is missing, it compares resolved paths after Unicode NFC normalization
+and case folding. For example, `rerun --metadata report` uses a reference in
+the report, while `sanity --metadata report` names a file called `report`.
+
+Choose a separate log path even for inferred outputs. The check does not
+read file contents, scan directories, infer paths, follow references inside
+reports or check derived files such as manifest sidecars. It cannot detect
+path changes made after the check.
 
 AMALGKIT removes URL userinfo, query strings and fragments from CLI argument
 errors, JSON fields, exception chains, timeout stderr and debug tracebacks.

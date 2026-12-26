@@ -80,6 +80,49 @@ def _concise_error_notes(exc):
             pending.extend(reversed(error.exceptions))
 
 
+def _explicit_file_paths(args, command):
+    """Mirror file options' sentinel rules without loading command modules."""
+    inferable = ('metadata', 'report', 'select_rules_tsv', 'summary_tsv', 'queue_tsv', 'manifest_tsv', 'manifest')
+    for name in inferable + (
+        'species_tsv', 'organ_terms_tsv', 'id_list', 'fragment_length_file', 'verified_fastq_proof',
+        'fasta', 'orthogroup_table', 'ruvseq_control_file', 'contam_filter_db', 'output_metadata',
+    ):
+        path = getattr(args, name, None) or ''
+        rerun_metadata = name == 'metadata' and command == 'rerun'
+        if rerun_metadata or name in ('manifest', 'output_metadata', 'contam_filter_db'):
+            path = path.strip()
+        if not path or (name in inferable and path == 'inferred'):
+            continue
+        if rerun_metadata and path == 'report':
+            continue
+        if name == 'manifest' and path.lower() == 'none':
+            continue
+        if name == 'contam_filter_db' and path.lower() == 'inferred':
+            continue
+        if name in ('manifest', 'output_metadata'):
+            # These writers collapse ".." before resolving parent links.
+            path = os.path.abspath(path)
+        yield name, path
+
+
+def _check_log_file(log_file, args, command):
+    log_path = os.path.realpath(os.path.expanduser(log_file))
+    for name, path in _explicit_file_paths(args, command):
+        data_path = os.path.realpath(path)
+        try:
+            conflict = os.path.samefile(log_path, data_path)
+        except FileNotFoundError:
+            # Use the same portable comparison as select and rerun for missing files.
+            import unicodedata
+
+            conflict = (
+                unicodedata.normalize('NFC', log_path).casefold()
+                == unicodedata.normalize('NFC', data_path).casefold()
+            )
+        if conflict:
+            raise ValueError(f'--log_file must be different from --{name}.')
+
+
 def main(argv=None):
     sanitize_sys_path()
     parser = build_main_parser()
@@ -89,9 +132,12 @@ def main(argv=None):
     active_command = resolve_active_command(argv, args)
     logger = None
     try:
+        log_file = getattr(args, 'log_file', None)
+        if log_file:
+            _check_log_file(log_file, args, active_command)
         configure_logging(
             level=getattr(args, 'log_level', None),
-            log_file=getattr(args, 'log_file', None),
+            log_file=log_file,
         )
         logger = get_logger('main')
         if should_print_runtime_banner(active_command):

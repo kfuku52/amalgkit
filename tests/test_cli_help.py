@@ -100,6 +100,22 @@ def test_global_logging_preserves_command_banner(tmp_path):
     assert 'AMALGKIT tool fastp:' not in out.stdout
 
 
+@pytest.mark.parametrize('command, option, original', [
+    ('sanity', '--metadata', b'run\tscientific_name\n'),
+    ('rerun', '--report', b'{}\n'),
+])
+def test_log_file_cannot_append_to_command_input(tmp_path, command, option, original):
+    data = tmp_path / 'input'
+    data.write_bytes(original)
+    out = run_cli('--log_file', str(data), command, '--out_dir', str(tmp_path), option, str(data))
+
+    assert data.read_bytes() == original
+    assert out.returncode == 1
+    assert out.stdout == ''
+    assert out.stderr.startswith('ERROR: Cannot configure logging: ')
+    assert '--log_file' in out.stderr and option in out.stderr
+
+
 @pytest.mark.parametrize('debug', [False, True])
 def test_log_file_directory_fails_before_dispatch(tmp_path, debug):
     options = ['--debug'] if debug else []
