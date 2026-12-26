@@ -70,3 +70,31 @@ def test_timeout_secrets_never_reach_cli_or_jsonl(tmp_path, monkeypatch, capsys,
             assert 'Traceback (most recent call last)' in captured.err
     finally:
         configure_logging()
+
+
+def test_command_error_and_jsonl_redact_urls_with_apostrophes(tmp_path, monkeypatch, capsys):
+    log_path = tmp_path / 'log.jsonl'
+    command = ['tool', "https://example.org/O'Neil?page=2#intro", 'https://guest@example.org/list?sort=name']
+    displayed = ['tool', "https://example.org/O'Neil", 'https://example.org/list']
+
+    def runner(argv, **_kwargs):
+        assert argv == command
+        raise subprocess.CalledProcessError(2, argv)
+
+    def handler(_args):
+        run_logged_command(command.copy(), runner=runner)
+
+    monkeypatch.setattr('amalgkit.dataset.dataset_main', handler)
+    try:
+        assert main_module.main(['amalgkit', '--log_file', str(log_path), 'dataset', '--list']) == 1
+    finally:
+        configure_logging()
+
+    captured = capsys.readouterr()
+    log = log_path.read_text(encoding='utf-8')
+    records = [json.loads(line) for line in log.splitlines()]
+    assert ' '.join(displayed) in captured.out
+    assert repr(displayed) in captured.err
+    assert repr(displayed) in records[-1]['exception']
+    for part in ('page=2', '#intro', 'guest@', 'sort=name'):
+        assert part not in captured.out + captured.err + log

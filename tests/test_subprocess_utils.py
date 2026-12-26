@@ -363,3 +363,19 @@ def test_format_command_redacts_embedded_malformed_and_unknown_scheme_urls():
     assert format_command(['tool', 'custom://user:SECRET@host/x?token=SECRET']) == (
         'tool custom://host/x'
     )
+
+
+@pytest.mark.parametrize('text, expected', [
+    ("https://guest'@example.org/item?page=2", 'https://example.org/item'),
+    ("https://example.org/item?author=O'Neil#summary", 'https://example.org/item'),
+    ("https://example.org/a?items='one','https://example.org/two'#intro", 'https://example.org/a'),
+    ("failed 'https://example.org/O'Neil?page=2', retry", "failed 'https://example.org/O'Neil', retry"),
+    ("'https://example.org/a?page=2','https://example.org/b#intro'", "'https://example.org/a','https://example.org/b'"),
+    (
+        "['tool','--input=https://example.org/a','--next=https://guest@example.org/b?page=2','--quiet']",
+        "['tool','--input=https://example.org/a','--next=https://example.org/b','--quiet']",
+    ),
+    ("https://example.org:bad/O'Neil?page=2", 'https://<redacted>'),
+])
+def test_format_command_redacts_urls_with_apostrophes(text, expected):
+    assert format_command(['tool', text]) == 'tool ' + expected

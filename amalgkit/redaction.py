@@ -6,7 +6,16 @@ import re
 import urllib.parse
 from typing import Any
 
-_URL_TOKEN_PATTERN = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s\"'<>]+")
+_URL_SCHEME = r"[A-Za-z][A-Za-z0-9+.-]*://"
+_URL_OPTION = r"(?:[\w.-]+=)?"
+# Split 'url','url' only if the first URL was quoted. Option names can differ.
+# The same sequence inside an unquoted query is part of the URL.
+_URL_TOKEN_PATTERN = re.compile(
+    rf"""(?P<prefix>(?P<quote>'){_URL_OPTION})?(?P<url>{_URL_SCHEME}[^\s"<>]+?)"""
+    rf"""(?=[\s"<>]|\Z|',(?P=quote){_URL_OPTION}{_URL_SCHEME})"""
+)
+# Preserve plain trailing arguments only at the end of a bracketed list.
+_QUOTED_URL_END = re.compile(r"'(?:(?:,'[\w./=-]+')+(?=\]))?(?:[.,:;!)\]}]+'?)?\Z")
 
 
 def _redact_url_token(url: str) -> str:
@@ -25,13 +34,22 @@ def _redact_url_token(url: str) -> str:
     return urllib.parse.urlunsplit((scheme, netloc, parts.path, "", ""))
 
 
+def _redact_url_match(match: re.Match[str]) -> str:
+    prefix, url = match.group("prefix", "url")
+    # Apostrophes are valid URL data. Only detach a closing quote and its
+    # punctuation from a quoted argument, e.g. the last URL in Command '[...]'.
+    if prefix and (end := _QUOTED_URL_END.search(url)):
+        return prefix + _redact_url_token(url[: end.start()]) + end.group()
+    return (prefix or "") + _redact_url_token(url)
+
+
 def redact_url_for_logging(value: object) -> str:
     """Remove URL userinfo, query and fragment, including in exception chains.
 
     Malformed URL tokens fail closed. Non-URL text and the URL host/path remain
     available for diagnosis. Do not use this to transform machine-readable data.
     """
-    return _URL_TOKEN_PATTERN.sub(lambda match: _redact_url_token(match.group(0)), str(value))
+    return _URL_TOKEN_PATTERN.sub(_redact_url_match, str(value))
 
 
 def redact_log_value(value: Any) -> Any:
