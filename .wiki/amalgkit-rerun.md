@@ -92,11 +92,15 @@ amalgkit rerun \
     --species "Homo sapiens"
 ```
 
-Include warning-level issues, such as missing global summary PDFs:
+Use `--include_warnings yes` to include stale outputs and missing global summary PDFs.
 
 ```bash
 amalgkit rerun --out_dir ./ --include_warnings yes
 ```
+
+`orphan_output` warnings call for manual review or cleanup. They never select a
+target, even if its ID matches the current metadata or a `--run` or `--species`
+filter. A separate error or another warning can still select the same target.
 
 ## Manifest Control
 
@@ -146,7 +150,6 @@ amalgkit rerun --out_dir ./ --manifest none
   backup and journal in place.
 - `--download_dir` and `--download_lock_dir` are shared with download-heavy targets.
 - Use `--dry_run yes` before large cluster reruns.
-- Use `--include_warnings yes` when the goal is to regenerate warning-level missing summaries, not only failed core outputs.
 - Report targets are intersected with the current metadata before execution, so
   runs or species removed since the report was generated are skipped.
 - Supply the original `--lineage` and any `--tool` or `--tool_args` overrides when rerunning species BUSCO tables. A summary-only repair reads existing tables.

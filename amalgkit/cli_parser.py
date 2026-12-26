@@ -860,8 +860,8 @@ def build_parser(command_handlers, command_names, version, prog=None):
                           '"inferred" = out_dir/sanity/rerun_manifest.json. '
                           '"none" disables both the manifest and the runtime log (rerun_runtime.log).')
     pre.add_argument('--include_warnings', metavar='yes|no', default='no', type=strtobool, required=False, action='store',
-                     help='default=%(default)s: Include warning-level sanity issues in rerun target selection. '
-                          'Useful for regenerating global summary outputs such as BUSCO/merge/finalize PDFs.')
+                     help='default=%(default)s: Include warnings such as stale outputs and missing summary PDFs. '
+                          'Ignore orphan_output warnings when selecting rerun targets.')
     pre.set_defaults(handler=command_handlers['rerun'])
 
     pin_help = 'Appending local fastq info to a metadata table. See `amalgkit integrate -h`'

@@ -23,13 +23,17 @@ from amalgkit.rerun import (
 def test_report_issue_selection_preserves_normalization_and_order(
     include_warnings, expected_targets, expected_global,
 ):
+    orphan = {'check': 'quant', 'severity': ' WARNING ', 'issue_type': ' Orphan_Output ', 'target_type': 'run'}
     report = {'issues': [
         {},
         {'check': 'merge', 'severity': 'error', 'target_type': 'run', 'target_id': 'other'},
         {'check': 'quant', 'target_type': 'run', 'target_id': 'missing-severity'},
         {'check': 'quant', 'severity': 'info', 'target_type': 'run', 'target_id': 'info'},
+        dict(orphan, target_id='old'),
+        dict(orphan, target_id='SRR002'),
+        dict(orphan, target_id='0001'),
         {'check': ' QUANT ', 'severity': ' ERROR ', 'target_type': ' RUN ', 'target_id': ' 0001 '},
-        {'check': 'quant', 'severity': 'error', 'target_type': 'run', 'target_id': 'NA'},
+        dict(orphan, severity='error', target_id='NA'),
         {'check': 'quant', 'severity': 'error', 'target_type': 'run', 'target_id': '0001'},
         {'check': 'quant', 'severity': 'error', 'target_type': 'run', 'target_id': ' '},
         {'check': 'quant', 'severity': 'error', 'target_type': 'run'},
@@ -144,6 +148,45 @@ def test_commit_staged_paths_rejects_symbolic_link_target_root(tmp_path):
     assert not (outside / 'summary.pdf').exists()
 
 
+@pytest.mark.integration
+@pytest.mark.parametrize('run, expected', [('old,new', []), (None, ['active'])])
+def test_rerun_selects_stale_but_not_orphan_quant_outputs(tmp_path, monkeypatch, run, expected):
+    from amalgkit.sanity import sanity_main
+
+    metadata = tmp_path / 'metadata.tsv'
+    metadata.write_text('run\tscientific_name\texclusion\nactive\tSp1\tno\nold\tSp1\texcluded\n')
+    quant = tmp_path / 'quant'
+    (quant / 'old').mkdir(parents=True)
+    (quant / 'new').touch()
+    active = quant / 'active'
+    active.mkdir()
+    (active / 'active_run_info.json').write_text('{"p_pseudoaligned": 10}')
+    table = active / 'active_abundance.tsv'
+    table.write_text('target_id\tlength\teff_length\test_counts\ttpm\nx\t1\t1\t1\t1\n')
+    os.utime(table, (1, 1))
+    sanity_main(SimpleNamespace(out_dir=str(tmp_path), metadata=str(metadata), check='quant'))
+    report = json.loads((tmp_path / 'sanity' / 'sanity_report.json').read_text())
+    assert {(i['target_id'], i['issue_type']) for i in report['issues']} == {
+        ('old', 'orphan_output'), ('new', 'orphan_output'), ('active', 'stale_output'),
+    }
+
+    # The extra file's name now matches an eligible run.
+    with metadata.open('a') as handle:
+        handle.write('new\tSp1\tno\n')
+    dispatch = Mock()
+    monkeypatch.setattr('amalgkit.rerun.rerun_quant_check', dispatch)
+    rerun_main(_build_args(tmp_path, run=run, include_warnings=True))
+
+    [plan] = json.loads((tmp_path / 'sanity' / 'rerun_manifest.json').read_text())['checks']
+    assert plan['target_runs'] == expected
+    assert plan['will_execute'] is bool(expected)
+    if expected:
+        dispatch.assert_called_once()
+        assert dispatch.call_args.args[2] == expected
+    else:
+        dispatch.assert_not_called()
+
+
 def test_rerun_run_checks_use_report_targets(tmp_path, monkeypatch):
     metadata_dir = tmp_path / 'metadata'
     metadata_dir.mkdir()
@@ -248,6 +291,8 @@ def test_rerun_busco_warning_repairs_summary_only(tmp_path, monkeypatch):
         metadata_path=metadata_path,
         summary=[{'check': 'busco'}],
         issues=[
+            {'check': 'busco', 'severity': 'warning', 'issue_type': ' Orphan_Output ',
+             'target_type': 'species', 'target_id': 'Homo sapiens'},
             {'check': 'busco', 'severity': 'warning', 'target_type': 'global', 'target_id': 'busco_completeness'},
         ],
     )
@@ -629,6 +674,7 @@ def planning_run(tmp_path, monkeypatch):
     pytest.param('{"issues": [{}, "private-detail"]}', 'issues[1]', id='bad-issue-row'),
     pytest.param('{"issues": [{"check": []}]}', 'issues[0].check', id='issue-check'),
     pytest.param('{"issues": [{"severity": 1}]}', 'issues[0].severity', id='severity'),
+    pytest.param('{"issues": [{"issue_type": null}]}', 'issues[0].issue_type', id='issue-type'),
     pytest.param('{"issues": [{"target_type": {}}]}', 'issues[0].target_type', id='target-type'),
     pytest.param('{"out_dir": null}', 'out_dir', id='null-workspace'),
     pytest.param('{"metadata_path": ["private-detail"]}', 'metadata_path', id='metadata-array'),

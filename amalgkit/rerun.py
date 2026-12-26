@@ -124,7 +124,7 @@ def _validate_sanity_report(report):
             raise ValueError(f'{field} must be a string')
     for collection, fields in (
         ('summary', ('check',)),
-        ('issues', ('check', 'severity', 'target_type', 'target_id')),
+        ('issues', ('check', 'severity', 'issue_type', 'target_type', 'target_id')),
     ):
         rows = report.get(collection, [])
         if not isinstance(rows, list):
@@ -291,9 +291,12 @@ def _iter_matching_issues(report_payload, check_name, target_type, include_warni
     for issue in report_payload.get('issues', []):
         if issue.get('check', '').strip().lower() != check_name:
             continue
-        if issue.get('severity', '').strip().lower() not in severities:
+        severity = issue.get('severity', '').strip().lower()
+        if severity not in severities:
             continue
         if issue.get('target_type', '').strip().lower() != target_type:
+            continue
+        if severity == 'warning' and issue.get('issue_type', '').strip().lower() == 'orphan_output':
             continue
         yield issue
 
