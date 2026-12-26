@@ -1038,6 +1038,10 @@ class TestCheckQuantIndex:
         assert unavail == []
 
 
+def previous_summary_row(**overrides):
+    return {'check': 'quant', 'status': 'ok', 'unavailable_count': 0, 'warning_count': 0, **overrides}
+
+
 class TestSanityMain:
     def test_rejects_out_dir_file_path(self, tmp_path):
         out_path = tmp_path / 'out_path'
@@ -1146,6 +1150,84 @@ class TestSanityMain:
         assert summary_df.loc[0, 'check'] == 'quant'
         assert int(summary_df.loc[0, 'unavailable_count']) == 1
         assert summary_df.loc[0, 'status'] == 'error'
+
+    @pytest.fixture
+    def comparison_run(self, tmp_path, monkeypatch, sample_metadata):
+        output_dir = tmp_path / 'out' / 'sanity'
+        output_dir.mkdir(parents=True)
+        issues = []
+
+        def run_quant(**kwargs):
+            return _build_sanity_summary_row('quant', 'runs', ['0001'], issues, tmp_path), issues
+
+        monkeypatch.setattr('amalgkit.sanity.load_metadata', lambda args: sample_metadata)
+        monkeypatch.setattr('amalgkit.sanity.run_sanity_check_quant', run_quant)
+        return make_sanity_args(tmp_path, quant=True, strict_level='warning'), output_dir, issues
+
+    @pytest.mark.parametrize('previous', [
+        b'{private-value', b'\xff', [], {}, {'summary': None}, {'summary': []}, {'summary': [None]},
+        {'summary': [{'check': 'quant', 'status': 'ok', 'unavailable_count': 0}]},
+        {'summary': [previous_summary_row(check=['quant'])]},
+        {'summary': [previous_summary_row(check='unknown')]},
+        {'summary': [previous_summary_row(), previous_summary_row(check=' quant ')]},
+        {'summary': [previous_summary_row(status='private-value')]},
+        *[{'summary': [previous_summary_row(status='error', unavailable_count=count)]}
+          for count in ('private-value', '2', None, False, -1, 1.5, 10**400)],
+    ])
+    def test_unusable_previous_report_skips_only_comparison(self, comparison_run, capsys, previous):
+        args, output_dir, _ = comparison_run
+        report = output_dir / 'sanity_report.json'
+        report.write_bytes(previous if isinstance(previous, bytes) else json.dumps(previous).encode())
+        comparison = output_dir / 'sanity_comparison.tsv'
+        comparison.write_text('old comparison')
+
+        sanity_main(args)
+
+        fresh = json.loads(report.read_text())
+        assert fresh['comparison_path'] == ''
+        assert fresh['issues'] == []
+        assert fresh['summary'][0]['status'] == 'ok'
+        assert comparison.read_text() == 'old comparison'
+        captured = capsys.readouterr()
+        assert str(report) in captured.err
+        assert 'warning' in captured.err.lower() and 'comparison' in captured.err.lower()
+        assert 'private-value' not in captured.err + captured.out
+        assert 'comparison_path=' not in captured.out
+
+    def test_strict_failure_replaces_bad_baseline_for_next_comparison(self, comparison_run):
+        args, output_dir, issues = comparison_run
+        report = output_dir / 'sanity_report.json'
+        bad_row = previous_summary_row(check='merge', warning_count='invalid')
+        report.write_text(json.dumps({'summary': [previous_summary_row(), bad_row]}))
+        issues.extend([{'severity': 'error', 'target_id': '0001'}, {'severity': 'warning', 'target_id': '0001'}])
+
+        with pytest.raises(AmalgkitExit, match=r'1 error\(s\) and 1 warning\(s\)') as exc:
+            sanity_main(args)
+        assert exc.value.exit_code == 1
+        fresh = json.loads(report.read_text())
+        assert fresh['comparison_path'] == ''
+        assert fresh['issues'] == issues
+        assert pandas.read_csv(fresh['summary_path'], sep='\t').loc[0, 'status'] == 'error'
+        assert pandas.read_csv(fresh['issues_path'], sep='\t')['severity'].tolist() == ['error', 'warning']
+        assert os.path.isfile(fresh['runtime_log_path'])
+        comparison = output_dir / 'sanity_comparison.tsv'
+        assert not comparison.exists()
+
+        issues.clear()
+        sanity_main(args)
+        assert json.loads(report.read_text())['comparison_path'] == str(comparison)
+        delta = pandas.read_csv(comparison, sep='\t')
+        assert delta['check'].tolist() == ['quant']
+        assert delta.loc[0, 'delta_unavailable_count'] == -1
+        assert delta.loc[0, 'delta_warning_count'] == -1
+
+    def test_first_run_is_quiet_and_comparison_write_errors_propagate(self, comparison_run, capsys):
+        args, output_dir, _ = comparison_run
+        sanity_main(args)
+        assert capsys.readouterr().err == ''
+        (output_dir / 'sanity_comparison.tsv').mkdir()
+        with pytest.raises(IsADirectoryError, match='sanity_comparison.tsv'):
+            sanity_main(args)
 
     def test_check_and_filter_options_limit_selected_runners_and_write_comparison(self, tmp_path, monkeypatch):
         out_dir = tmp_path / 'out'

@@ -109,6 +109,16 @@ Default report path:
 out_dir/sanity/sanity_report.json
 ```
 
+When a previous report has a usable summary, `sanity` writes
+`sanity_comparison.tsv` with changes in unavailable and warning counts for
+each check. The first run skips comparison silently.
+
+If the previous report is unreadable or has invalid summary rows or counts,
+`sanity` warns with the report path and skips only the comparison. It leaves
+any older comparison file untouched and writes a fresh report with
+`comparison_path` set to `""`. The next run can compare against that report.
+Only issues from the current checks affect strict mode.
+
 Preview reruns from that report:
 
 ```bash

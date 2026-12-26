@@ -5,6 +5,7 @@ import pandas
 from amalgkit.table_io import read_identifier_tsv
 import re
 import shlex
+import sys
 
 from amalgkit.arg_utils import clone_namespace
 from amalgkit.command_context import PrefetchedDirEntries, QuantRuntimeContext
@@ -1084,15 +1085,41 @@ def _write_sanity_issues(output_dir, issues):
     return issues_path
 
 
+def _has_comparable_sanity_summary(payload):
+    """Validate only the fields used for comparison, including in unversioned reports."""
+    summary = payload.get('summary') if isinstance(payload, dict) else None
+    if not isinstance(summary, list) or not summary:
+        return False
+    remaining_checks = set(SANITY_CHECK_NAMES)
+    for row in summary:
+        if not isinstance(row, dict) or row.get('status') not in ('ok', 'warning', 'error'):
+            return False
+        check = row.get('check')
+        if not isinstance(check, str) or check.strip() not in remaining_checks:
+            return False
+        remaining_checks.remove(check.strip())
+        for field in ('unavailable_count', 'warning_count'):
+            count = row.get(field)
+            # Both counts come from len(). JSON booleans are not counts.
+            if type(count) is not int or not 0 <= count <= sys.maxsize:
+                return False
+    return True
+
+
 def _load_previous_sanity_report(output_dir):
     report_path = os.path.join(output_dir, 'sanity_report.json')
     if not os.path.isfile(report_path):
         return None
     try:
         with open(report_path, 'r', encoding='utf-8') as handle:
-            return json.load(handle)
-    except Exception:
-        return None
+            payload = json.load(handle)
+    except (OSError, ValueError, RecursionError):
+        payload = None
+    if _has_comparable_sanity_summary(payload):
+        return payload
+    print(f'WARNING: Skipping comparison because the previous sanity report is unreadable or invalid: {report_path}',
+          file=sys.stderr)
+    return None
 
 
 def _write_sanity_report_json(output_dir, payload):
@@ -1106,12 +1133,7 @@ def _write_sanity_report_json(output_dir, payload):
 def _write_sanity_comparison(output_dir, previous_payload, summary_rows):
     if not isinstance(previous_payload, dict):
         return ''
-    previous_summary = previous_payload.get('summary', [])
-    previous_by_check = {
-        str(row.get('check', '')).strip(): row
-        for row in previous_summary
-        if str(row.get('check', '')).strip() != ''
-    }
+    previous_by_check = {row['check'].strip(): row for row in previous_payload['summary']}
     current_by_check = {
         str(row.get('check', '')).strip(): row
         for row in summary_rows
@@ -1123,9 +1145,9 @@ def _write_sanity_comparison(output_dir, previous_payload, summary_rows):
             continue
         prev_row = previous_by_check.get(check_name, {})
         curr_row = current_by_check.get(check_name, {})
-        prev_unavailable = int(prev_row.get('unavailable_count', 0) or 0)
+        prev_unavailable = prev_row.get('unavailable_count', 0)
         curr_unavailable = int(curr_row.get('unavailable_count', 0) or 0)
-        prev_warnings = int(prev_row.get('warning_count', 0) or 0)
+        prev_warnings = prev_row.get('warning_count', 0)
         curr_warnings = int(curr_row.get('warning_count', 0) or 0)
         comparison_rows.append({
             'check': check_name,
