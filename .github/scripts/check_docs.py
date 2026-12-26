@@ -19,21 +19,43 @@ sys.path.insert(0, str(ROOT))
 from amalgkit.main import build_main_parser  # noqa: E402
 
 
+def _markdown_lines(text):
+    """Yield (language, line) with None for prose, '' for unlabelled code and blank fence lines."""
+    fence = language = None
+    for line in text.splitlines():
+        match = re.fullmatch(r' {0,3}(`{3,}|~{3,})(.*)', line)
+        if match:
+            marker, info = match.groups()
+            if fence is None and (marker[0] == '~' or '`' not in info):
+                fence = marker
+                language = info.split(maxsplit=1)[0] if info.strip() else ''
+                line = ''
+            elif fence and marker.startswith(fence) and not info.strip(' \t'):
+                fence = language = None
+                line = ''
+        yield language, line
+
+
+def _prose(text):
+    # Keep line numbers and table boundaries intact when omitting examples.
+    return '\n'.join(line if language is None else '' for language, line in _markdown_lines(text))
+
+
 def shell_commands(text):
-    for block in re.finditer(r'^```(?:bash|sh|shell)\s*\n(.*?)^```', text, re.M | re.S):
-        first_line = text.count('\n', 0, block.start(1)) + 1
-        pending = ''
-        start_line = first_line
-        for offset, line in enumerate(block.group(1).splitlines()):
-            if not pending:
-                start_line = first_line + offset
-            continued = line.rstrip().endswith('\\')
-            pending += (line.rstrip()[:-1] if continued else line).strip() + ' '
-            if continued:
-                continue
-            if pending.lstrip().startswith('amalgkit '):
-                yield start_line, pending.strip()
+    pending = ''
+    for line_number, (language, line) in enumerate(_markdown_lines(text), 1):
+        if language not in ('bash', 'sh', 'shell'):
             pending = ''
+            continue
+        if not pending:
+            start_line = line_number
+        continued = line.rstrip().endswith('\\')
+        pending += (line.rstrip()[:-1] if continued else line).strip() + ' '
+        if continued:
+            continue
+        if pending.lstrip().startswith('amalgkit '):
+            yield start_line, pending.strip()
+        pending = ''
 
 
 def local_link_target(path, url):
@@ -59,7 +81,7 @@ def local_link_target(path, url):
 def heading_anchors(text):
     used = {}
     anchors = set()
-    for heading in re.findall(r'^#{1,6}\s+(.+?)\s*#*$', text, re.M):
+    for heading in re.findall(r'^#{1,6}[ \t]+(.+?)[ \t]*#*$', _prose(text), re.M):
         heading = re.sub(r'\[([^]]+)\]\([^)]+\)', r'\1', heading)
         slug = re.sub(r'[^\w\-\s]', '', heading.lower()).replace(' ', '-')
         suffix = used.get(slug, 0)
@@ -89,11 +111,12 @@ def check_documents(paths):
             except ValueError as exc:
                 errors.append(f'{path.relative_to(ROOT)}:{line}: {exc}')
             counts['commands'] += 1
+        prose = _prose(text)
         command_name = path.stem.removeprefix('amalgkit-')
         if command_name in commands and not historical:
             options = {option: action for action in commands[command_name]._actions for option in action.option_strings}
             default_column = None
-            for line_number, line in enumerate(text.splitlines(), 1):
+            for line_number, line in enumerate(prose.splitlines(), 1):
                 if not line.startswith('|'):
                     default_column = None
                     continue
@@ -113,13 +136,13 @@ def check_documents(paths):
                         errors.append(f'{path.relative_to(ROOT)}:{line_number}: {option[1]} default '
                                       f'is {default!r}, documented as {value[1]!r}')
                     counts['defaults'] += 1
-        for match in re.finditer(r'\[[^\]\n]*\]\(([^\s)]+)\)', text):
+        for match in re.finditer(r'\[[^\]\n]*\]\(([^\s)]+)\)', prose):
             resolved = local_link_target(path, match[1])
             if resolved is None:
                 continue
             target, anchor = resolved
             counts['links'] += 1
-            line = text.count('\n', 0, match.start()) + 1
+            line = prose.count('\n', 0, match.start()) + 1
             if not target.exists():
                 errors.append(f'{path.relative_to(ROOT)}:{line}: missing link target {match[1]}')
             elif anchor and target.suffix == '.md' and anchor not in heading_anchors(target.read_text(encoding='utf-8')):

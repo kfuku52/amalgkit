@@ -9,10 +9,15 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_documentation_checker_reports_bad_cli_default_and_links(tmp_path):
+@pytest.fixture
+def check_documents(tmp_path):
     tool = runpy.run_path(str(ROOT / '.github/scripts/check_docs.py'))
     check = tool['check_documents']
     check.__globals__['ROOT'] = tmp_path
+    return check
+
+
+def test_documentation_checker_reports_bad_cli_default_and_links(tmp_path, check_documents):
     wiki = tmp_path / '.wiki'
     wiki.mkdir()
     page = wiki / 'amalgkit-finalize.md'
@@ -22,11 +27,89 @@ def test_documentation_checker_reports_bad_cli_default_and_links(tmp_path):
         '| `--removed_flag` | inferred |\n'
         '[Missing](./Missing)\n[Bad heading](./Target#absent)\n')
     (wiki / 'Target.md').write_text('# Present\n')
-    errors, counts = check([page])
+    errors, counts = check_documents([page])
     assert len(errors) == 5
     assert any('unknown finalize option --removed_flag' in error for error in errors)
     assert any('--seed default' in error for error in errors)
     assert counts == {'commands': 1, 'defaults': 1, 'links': 2}
+
+
+def test_fenced_comments_do_not_create_or_renumber_headings(tmp_path, check_documents):
+    (tmp_path / 'Target.md').write_text(
+        '```bash\n# Example only\n# Usage\n```\n'
+        '## Usage\n## Usage\n')
+    page = tmp_path / 'Index.md'
+    page.write_text(
+        '[Comment](Target.md#example-only)\n'
+        '[First](Target.md#usage) [Second](Target.md#usage-1)\n'
+        '[Extra](Target.md#usage-2)\n')
+    errors, counts = check_documents([page])
+    assert errors == [
+        'Index.md:1: missing heading Target.md#example-only',
+        'Index.md:3: missing heading Target.md#usage-2',
+    ]
+    assert counts['links'] == 4
+
+
+def test_fenced_examples_are_not_links_commands_or_default_tables(tmp_path, check_documents):
+    page = tmp_path / 'amalgkit-finalize.md'
+    page.write_text(
+        '   ````markdown\n'
+        '```bash\namalgkit finalize --removed_flag\n```\n'
+        '~~~~\n```` trailing text\n    ````\n'
+        '[Example](example.md)\n'
+        '| Option | Default |\n| --- | --- |\n| `--seed` | `42` |\n'
+        '  ````` \t\n'
+        '| Option | Default |\n| --- | --- |\n| `--seed` | `auto` |\n'
+        '[Broken](missing.md)\n')
+    errors, counts = check_documents([page])
+    assert counts == {'commands': 0, 'defaults': 1, 'links': 1}
+    assert errors == [
+        "amalgkit-finalize.md:15: --seed default is 0, documented as 'auto'",
+        'amalgkit-finalize.md:16: missing link target missing.md',
+    ]
+
+
+@pytest.mark.parametrize('opening,closing', [
+    ('```bash', '```'),
+    ('  ~~~~ sh', '   ~~~~~\t'),
+    ('   ````shell', ' ````'),
+])
+def test_fenced_shell_commands_keep_original_lines(tmp_path, check_documents, opening, closing):
+    page = tmp_path / 'Commands.md'
+    page.write_text(
+        f'{opening}\n\n'
+        '# [Example](fake.md)\n'
+        'amalgkit finalize --seed "$SLURM_ARRAY_TASK_ID"\n'
+        'amalgkit finalize \\\n    --removed_flag yes\n'
+        f'{closing}\n'
+        '[Comment](#example)\n')
+    errors, counts = check_documents([page])
+    assert counts == {'commands': 2, 'defaults': 0, 'links': 1}
+    assert len(errors) == 2
+    assert errors[0].startswith('Commands.md:5:') and '--removed_flag' in errors[0]
+    assert errors[1] == 'Commands.md:8: missing heading #example'
+
+
+def test_literal_backticks_do_not_hide_prose_and_unclosed_fence_runs_to_eof(tmp_path, check_documents):
+    page = tmp_path / 'Guide.md'
+    page.write_text(
+        '```inline code```\n[First](one.md)\n'
+        '    ```text\n[Second](two.md)\n'
+        '~~~\n[Example](example.md)\n')
+    errors, counts = check_documents([page])
+    assert counts['links'] == 2
+    assert errors == ['Guide.md:2: missing link target one.md', 'Guide.md:4: missing link target two.md']
+
+
+def test_release_notes_check_prose_links_but_exempt_old_commands(tmp_path, check_documents):
+    page = tmp_path / 'Release-notes-old.md'
+    page.write_text(
+        '```bash\namalgkit finalize --removed_flag\n[Example](fake.md)\n```\n'
+        '[Broken](missing.md)\n')
+    errors, counts = check_documents([page])
+    assert counts == {'commands': 0, 'defaults': 0, 'links': 1}
+    assert errors == ['Release-notes-old.md:5: missing link target missing.md']
 
 
 @pytest.fixture
