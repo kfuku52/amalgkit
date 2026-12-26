@@ -43,6 +43,27 @@ def test_main_default_error_output_remains_concise(monkeypatch, capsys):
     assert stderr == 'ERROR: diagnostic failure\n'
 
 
+def test_main_keyboard_interrupt_reports_recovery_and_logs_warning(tmp_path, monkeypatch, capsys):
+    def handler(_args):
+        exc = KeyboardInterrupt()
+        exc.add_note('Recover from /work/backup')
+        raise exc
+
+    monkeypatch.setattr('amalgkit.dataset.dataset_main', handler)
+    log_path = tmp_path / 'events.jsonl'
+    try:
+        assert main_module.main(['amalgkit', '--log_file', str(log_path), 'dataset', '--list']) == 130
+    finally:
+        configure_logging()
+
+    assert capsys.readouterr().err == 'Interrupted.\nRecover from /work/backup\n'
+    records = [json.loads(line) for line in log_path.read_text(encoding='utf-8').splitlines()]
+    assert [(r['event'], r['level'], r['command']) for r in records] == [
+        ('command_start', 'INFO', 'dataset'),
+        ('command_interrupted', 'WARNING', 'dataset'),
+    ]
+
+
 @pytest.mark.parametrize('link', ['symlink', 'hardlink'])
 def test_log_alias_preserves_data_and_previous_logger(tmp_path, capsys, link):
     rules = tmp_path / 'rules.tsv'
