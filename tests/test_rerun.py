@@ -837,6 +837,38 @@ def _assert_no_transaction_dirs(parent_dir):
     assert leftovers == []
 
 
+def test_commit_staged_paths_can_retry_after_rejecting_later_symlink(tmp_path):
+    target = tmp_path / 'target'
+    stage = tmp_path / 'stage'
+    target.mkdir()
+    stage.mkdir()
+    outside = tmp_path / 'outside.txt'
+    outside.write_text('untouched', encoding='utf-8')
+    (target / 'a.txt').write_text('old-a', encoding='utf-8')
+    link = target / 'b.txt'
+    link.symlink_to(outside)
+    paths = ['a.txt', 'b.txt']
+    (stage / 'a.txt').write_text('new-a', encoding='utf-8')
+    (stage / 'b.txt').write_text('new-b', encoding='utf-8')
+
+    with pytest.raises(ValueError, match='symbolic-link rerun relative path'):
+        _commit_staged_paths(str(target), str(stage), paths)
+
+    assert (target / 'a.txt').read_text(encoding='utf-8') == 'old-a'
+    assert link.readlink() == outside
+    assert outside.read_text(encoding='utf-8') == 'untouched'
+    assert (stage / 'a.txt').read_text(encoding='utf-8') == 'new-a'
+    assert (stage / 'b.txt').read_text(encoding='utf-8') == 'new-b'
+    _assert_no_transaction_dirs(tmp_path)
+
+    link.unlink()
+    _commit_staged_paths(str(target), str(stage), paths)
+    assert (target / 'a.txt').read_text(encoding='utf-8') == 'new-a'
+    assert (target / 'b.txt').read_text(encoding='utf-8') == 'new-b'
+    assert outside.read_text(encoding='utf-8') == 'untouched'
+    _assert_no_transaction_dirs(tmp_path)
+
+
 def test_commit_staged_paths_recovers_crash_after_original_is_backed_up(tmp_path, monkeypatch):
     target_root = tmp_path / 'target'
     staged_root = tmp_path / 'stage'

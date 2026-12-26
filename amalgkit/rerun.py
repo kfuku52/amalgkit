@@ -708,11 +708,7 @@ def _commit_staged_paths_locked(target_root, staged_root, relative_paths):
     for rel_path in replace_paths:
         staged_path = safe_join_component(staged_root, rel_path, label='rerun relative path')
         _fsync_tree(staged_path)
-    backup_root = tempfile.mkdtemp(
-        prefix=BACKUP_TEMP_PREFIX,
-        dir=parent_dir if parent_dir != '' else None,
-    )
-    _fsync_directory(parent_dir)
+    # Validate every destination before creating a backup that recovery would treat as unjournaled.
     transaction = {
         'schema_version': TRANSACTION_SCHEMA_VERSION,
         'state': 'prepared',
@@ -727,6 +723,11 @@ def _commit_staged_paths_locked(target_root, staged_root, relative_paths):
             for rel_path in replace_paths
         ],
     }
+    backup_root = tempfile.mkdtemp(
+        prefix=BACKUP_TEMP_PREFIX,
+        dir=parent_dir if parent_dir != '' else None,
+    )
+    _fsync_directory(parent_dir)
     try:
         _write_transaction_manifest(backup_root, transaction)
         for entry in transaction['paths']:
