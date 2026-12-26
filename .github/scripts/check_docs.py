@@ -58,24 +58,59 @@ def shell_commands(text):
         pending = ''
 
 
+def _project_path(target):
+    """Check each step before probing it, even when a later symlink leads back into ROOT."""
+    links = {}
+
+    def resolve(path):
+        if not path.is_relative_to(ROOT):
+            raise ValueError('target outside project')
+        current = ROOT
+        for part in path.relative_to(ROOT).parts:
+            if part == '..':
+                if current == ROOT:
+                    raise ValueError('target outside project')
+                current = current.parent
+                continue
+            current /= part
+            if current.is_symlink():
+                if current not in links:
+                    links[current] = None  # A second visit during resolution is a cycle.
+                    links[current] = resolve(current.parent / current.readlink())
+                current = links[current]
+                if current is None:
+                    raise ValueError('symlink loop')
+        return current
+
+    if '\0' in str(target):
+        raise ValueError('null character in path')
+    try:
+        resolve(target)
+    except RecursionError as exc:
+        raise ValueError('too many symlinks') from exc
+    # Keep the link spelling for Wiki shorthand and .md aliases.
+    return target
+
+
 def local_link_target(path, url):
     parsed = urlsplit(url)
     location = unquote(parsed.path)
+    anchor = unquote(parsed.fragment)
     wiki_prefix = '/kfuku52/amalgkit/wiki'
     if parsed.netloc == 'github.com' and (location == wiki_prefix or location.startswith(wiki_prefix + '/')):
         page = location[len(wiki_prefix):].strip('/') or 'Home'
-        return ROOT / '.wiki' / (page + '.md'), unquote(parsed.fragment)
+        return _project_path(ROOT / '.wiki' / (page + '.md')), anchor
     repo_prefix = '/kfuku52/amalgkit/'
     if parsed.netloc == 'github.com' and location.startswith(repo_prefix):
         for kind in ('blob/master/', 'tree/master/'):
             if location.startswith(repo_prefix + kind):
-                return ROOT / location[len(repo_prefix + kind):], unquote(parsed.fragment)
+                return _project_path(ROOT / location[len(repo_prefix + kind):]), anchor
     if parsed.scheme or parsed.netloc:
         return None
-    target = path.parent / location if location else path
+    target = _project_path(path.parent / location if location else path)
     if path.parent == ROOT / '.wiki' and location and not target.exists():
-        target = Path(str(target) + '.md')
-    return target, unquote(parsed.fragment)
+        target = _project_path(Path(str(target) + '.md'))
+    return target, anchor
 
 
 def heading_anchors(text):
@@ -90,6 +125,20 @@ def heading_anchors(text):
     return anchors
 
 
+def _read_page(path):
+    if not path.is_file():
+        raise ValueError('target is not a regular file')
+    return path.read_text(encoding='utf-8')
+
+
+def _link_problem(url, target, anchor):
+    if not target.exists():
+        return f'missing link target {url}'
+    if anchor and target.suffix == '.md' and anchor not in heading_anchors(_read_page(target)):
+        return f'missing heading {url}'
+    return None
+
+
 def check_documents(paths):
     parser = build_main_parser()
     commands = next(action.choices for action in parser._actions if isinstance(action, argparse._SubParsersAction))
@@ -97,7 +146,12 @@ def check_documents(paths):
     counts = {'commands': 0, 'defaults': 0, 'links': 0}
     substitutions = {'$SLURM_CPUS_PER_TASK': '2', '$SLURM_ARRAY_TASK_ID': '1'}
     for path in paths:
-        text = path.read_text(encoding='utf-8')
+        try:
+            text = _read_page(_project_path(path))
+        except (ValueError, OSError) as exc:
+            page = path.relative_to(ROOT) if path.is_relative_to(ROOT) else path
+            errors.append(f'{page}: cannot read page ({exc})')
+            continue
         historical = path.name.startswith('Release-notes-')
         for line, command in ([] if historical else shell_commands(text)):
             capture = io.StringIO()
@@ -137,24 +191,35 @@ def check_documents(paths):
                                       f'is {default!r}, documented as {value[1]!r}')
                     counts['defaults'] += 1
         for match in re.finditer(r'\[[^\]\n]*\]\(([^\s)]+)\)', prose):
-            resolved = local_link_target(path, match[1])
-            if resolved is None:
-                continue
-            target, anchor = resolved
+            url = match[1]
+            try:
+                resolved = local_link_target(path, url)
+                if resolved is None:
+                    continue
+                problem = _link_problem(url, *resolved)
+            except (OSError, UnicodeError) as exc:
+                problem = f'cannot read link target {url} ({exc})'
+            except ValueError as exc:
+                problem = f'invalid link {url} ({exc})'
             counts['links'] += 1
-            line = prose.count('\n', 0, match.start()) + 1
-            if not target.exists():
-                errors.append(f'{path.relative_to(ROOT)}:{line}: missing link target {match[1]}')
-            elif anchor and target.suffix == '.md' and anchor not in heading_anchors(target.read_text(encoding='utf-8')):
-                errors.append(f'{path.relative_to(ROOT)}:{line}: missing heading {match[1]}')
+            if problem:
+                line = prose.count('\n', 0, match.start()) + 1
+                errors.append(f'{path.relative_to(ROOT)}:{line}: {problem}')
     return errors, counts
 
 
 def main():
-    paths = sorted(ROOT.glob('*.md')) + sorted((ROOT / '.wiki').glob('*.md'))
+    paths = []
+    errors = []
+    for directory in (ROOT, ROOT / '.wiki'):
+        try:
+            paths.extend(sorted(_project_path(directory).glob('*.md')))
+        except (ValueError, OSError) as exc:
+            errors.append(f'{directory.relative_to(ROOT)}: cannot list pages ({exc})')
     paths += [ROOT / path for path in ('tests/README.md', 'tests/reference/README.md', 'benchmarks/README.md')]
     paths = [path for path in paths if path.name != 'AGENTS.md']
-    errors, counts = check_documents(paths)
+    page_errors, counts = check_documents(paths)
+    errors.extend(page_errors)
     for error in errors:
         print(error, file=sys.stderr)
     print(f'Documentation checked: {len(paths)} files, {counts}, {len(errors)} errors')

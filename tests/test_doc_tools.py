@@ -9,12 +9,15 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _doc_tool(root):
+    tool = runpy.run_path(str(ROOT / '.github/scripts/check_docs.py'))
+    tool['check_documents'].__globals__['ROOT'] = root
+    return tool
+
+
 @pytest.fixture
 def check_documents(tmp_path):
-    tool = runpy.run_path(str(ROOT / '.github/scripts/check_docs.py'))
-    check = tool['check_documents']
-    check.__globals__['ROOT'] = tmp_path
-    return check
+    return _doc_tool(tmp_path)['check_documents']
 
 
 def test_documentation_checker_reports_bad_cli_default_and_links(tmp_path, check_documents):
@@ -32,6 +35,98 @@ def test_documentation_checker_reports_bad_cli_default_and_links(tmp_path, check
     assert any('unknown finalize option --removed_flag' in error for error in errors)
     assert any('--seed default' in error for error in errors)
     assert counts == {'commands': 1, 'defaults': 1, 'links': 2}
+
+
+def test_local_links_cannot_use_files_outside_the_project(tmp_path):
+    root = tmp_path / 'project'
+    wiki = root / '.wiki'
+    wiki.mkdir(parents=True)
+    outside = tmp_path / 'project-other'
+    outside.mkdir()
+    guide = outside / 'Guide.md'
+    guide.write_text('# Present\n')
+    (wiki / 'Shortcut.md').symlink_to(guide)
+    (root / 'alias').symlink_to(outside, target_is_directory=True)
+    (outside / 'Back.md').symlink_to(wiki / 'Index.md')
+    links = [
+        '../../project-other/Guide.md#present',
+        '%2e%2e/%2E%2E%2Fproject-other/Guide.md',
+        guide.as_uri().removeprefix('file://'),
+        'Shortcut#present',
+        '../alias/Guide.md#present',
+        '../alias/Back.md',
+        'https://github.com/kfuku52/amalgkit/wiki/../../project-other/Guide#present',
+        'https://github.com/kfuku52/amalgkit/blob/master/%2e%2e/project-other/Guide.md',
+        'https://github.com/kfuku52/amalgkit/tree/master/../project-other',
+        '../../project-other/missing.md',
+    ]
+    page = wiki / 'Index.md'
+    page.write_text(''.join(f'[Link]({url})\n' for url in links))
+    errors, counts = _doc_tool(root)['check_documents']([page])
+    assert errors == [f'.wiki/Index.md:{line}: invalid link {url} (target outside project)'
+                      for line, url in enumerate(links, 1)]
+    assert counts['links'] == len(links)
+
+
+def test_discovered_markdown_entries_cannot_bypass_link_checks(tmp_path, capsys):
+    root = tmp_path / 'project'
+    for folder in ('tests', 'tests/reference', 'benchmarks'):
+        (root / folder).mkdir(parents=True)
+        (root / folder / 'README.md').write_text('# Readme\n')
+    outside = tmp_path / 'Outside.md'
+    outside.write_text('[Must not be checked](private.md)\n')
+    (root / 'Alias.md').symlink_to(outside)
+    (root / '.wiki').symlink_to(tmp_path, target_is_directory=True)
+    (root / 'Folder.md').mkdir()
+    (root / 'Index.md').write_text('[File](Alias.md#title)\n[Directory](Folder.md#title)\n')
+    assert _doc_tool(root)['main']()
+    report = capsys.readouterr().err
+    assert 'private.md' not in report and 'Outside.md' not in report
+    assert '.wiki:' in report and 'target outside project' in report
+    assert 'Index.md:1:' in report and 'Alias.md#title' in report
+    assert 'Index.md:2:' in report and 'Folder.md#title' in report
+
+
+def test_local_and_github_links_keep_heading_and_wiki_semantics(tmp_path, check_documents):
+    wiki = tmp_path / '.wiki'
+    wiki.mkdir()
+    (tmp_path / 'README.md').write_text('# Start\n')
+    (wiki / 'Home.md').write_text('# Welcome\n')
+    (wiki / 'User Guide.md').write_text('# First step\n')
+    (wiki / 'Alias.md').symlink_to('../README.md')
+    page = wiki / 'Index.md'
+    page.write_text(
+        '# Here\n[Same](#here) [Parent](../README.md#start) [Alias](Alias.md#start)\n'
+        '[Guide](User%20Guide#first%2Dstep) [Home](https://github.com/kfuku52/amalgkit/wiki#welcome)\n'
+        '[Folder](https://github.com/kfuku52/amalgkit/tree/master/.wiki)\n'
+        '[File](https://github.com/kfuku52/amalgkit/blob/master/README.md#start)\n'
+        '[Outside](https://example.invalid/other.md) [Email](mailto:user@example.invalid)\n'
+        '[Bad](https://github.com/kfuku52/amalgkit/wiki/User%20Guide#absent)\n')
+    errors, counts = check_documents([page])
+    assert errors == ['.wiki/Index.md:7: missing heading https://github.com/kfuku52/amalgkit/wiki/User%20Guide#absent']
+    assert counts['links'] == 8
+
+
+@pytest.mark.parametrize('url,problem', [
+    ('https://[broken/path', 'invalid link'),
+    ('bad%00name.md', 'invalid link'),
+    ('loop.md#usage', 'symlink loop'),
+    ('folder.md#usage', 'not a regular file'),
+    ('binary.md#usage', 'cannot read'),
+])
+def test_bad_links_do_not_interrupt_the_report(tmp_path, check_documents, url, problem):
+    (tmp_path / 'folder.md').mkdir()
+    (tmp_path / 'loop.md').symlink_to('loop.md')
+    (tmp_path / 'binary.md').write_bytes(b'\xff')
+    page = tmp_path / 'Index.md'
+    page.write_text(f'[Directory](folder.md)\n[Bad]({url}) [Later](missing.md)\n')
+    other = tmp_path / 'Other.md'
+    other.write_text('[Later](#absent)\n')
+    errors, counts = check_documents([page, other])
+    assert len(errors) == 3
+    assert errors[0].startswith('Index.md:2: ') and problem in errors[0] and url in errors[0]
+    assert errors[1:] == ['Index.md:2: missing link target missing.md', 'Other.md:1: missing heading #absent']
+    assert counts['links'] == 4
 
 
 def test_fenced_comments_do_not_create_or_renumber_headings(tmp_path, check_documents):
