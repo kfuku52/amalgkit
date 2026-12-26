@@ -36,10 +36,14 @@ amalgkit metadata \
     --entrez_email example@email.com
 ```
 
-`--species_tsv` must contain a `scientific_name` column. It may also contain a
-unique `species_token` column to control per-species directory names. Tokens
-may contain only ASCII letters, digits, `.`, `_`, and `-`; names that differ
-only by case are rejected to remain safe on case-insensitive filesystems.
+`--species_tsv` must contain a `scientific_name` column with at least one
+nonblank name. Blank names are ignored. Repeated names with the same token
+count once toward `--species_limit`. Rows cannot have more fields than the
+header, and the headers `scientific_name`, `species_token`, and `run` cannot repeat.
+
+Use the optional `species_token` column to set a unique directory name for
+each species. Tokens may contain only ASCII letters, digits, `.`, `_`, and `-`.
+Tokens that differ only by case are rejected to remain safe on case-insensitive filesystems.
 The prefixes `.` and `tmp.` are reserved for hidden and temporary directories.
 For older workspaces with these tokens, choose a new token and regenerate the affected species outputs.
 `--organ_terms_tsv` can provide:

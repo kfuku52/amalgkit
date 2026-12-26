@@ -858,6 +858,7 @@ class TestLoadMetadata:
         ('run\tscientific_name\n0001\tSpecies one\nNA\tother\tSpecies two\n', 'fields'),
         ('\ufeff"run"\t"note\ttext"\trun\n0001\tx\tNA\n', 'duplicate.*run'),
         ('run\tscientific_name\t"scientific_name"\n0001\tSpecies one\tSpecies two\n', 'duplicate.*scientific_name'),
+        ('run\tspecies_token\t"species_token"\n0001\tA\tB\n', 'duplicate.*species_token'),
     ])
     def test_rejects_ambiguous_metadata_identifiers(self, tmp_path, contents, error):
         path = tmp_path / 'metadata' / 'metadata.tsv'
@@ -872,12 +873,13 @@ class TestLoadMetadata:
     def test_preserves_lexical_metadata_and_arbitrary_annotations(self, tmp_path, compressed):
         path = tmp_path / ('input.tsv.gz' if compressed else 'input.tsv')
         contents = (
-            '\ufeff"run"\tscientific_name\trun.1\tscientific_name.1\tnote\tnote\n'
-            '0001\t"Species\tone"\tNA\t\t"first\nline"\t001\n'
-            'NA\tSpecies two\t\tother\t\tNA\n'
+            '\ufeff"run"\tscientific_name\trun.1\tscientific_name.1\tspecies_token\tspecies_token.1\tnote\tnote\n'
+            '0001\t"Species\tone"\tNA\t\t0001\tA\t"first\nline"\t001\n'
+            'NA\tSpecies two\t\tother\t\tB\t\tNA\n'
         ).encode('utf-8')
         path.write_bytes(gzip.compress(contents) if compressed else contents)
         df = load_metadata(SimpleNamespace(metadata=str(path))).df
+        assert df[['species_token', 'species_token.1']].values.tolist() == [['0001', 'A'], ['', 'B']]
         assert df[['run', 'scientific_name', 'run.1', 'scientific_name.1', 'note', 'note.1']].values.tolist() == [
             ['0001', 'Species\tone', 'NA', '', 'first\nline', '001'],
             ['NA', 'Species two', '', 'other', '', 'NA'],

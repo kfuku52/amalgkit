@@ -14,7 +14,7 @@ from amalgkit.__init__ import __version__
 from amalgkit.arg_utils import clone_namespace
 from amalgkit.exceptions import AmalgkitExit
 from amalgkit.gsa import fetch_gsa_metadata, is_gsa_accession
-from amalgkit.metadata_utils import Metadata
+from amalgkit.metadata_utils import Metadata, read_metadata_tsv
 from amalgkit.output_utils import atomic_output_path, sanitize_dataframe_for_tsv
 from amalgkit.runtime_utils import (
     normalize_species_token as normalize_species_token,
@@ -654,13 +654,7 @@ def _query_output_token(query_label):
 
 
 def _load_species_list(species_tsv, limit=None, include_tokens=False):
-    species_df = pandas.read_csv(
-        species_tsv,
-        sep='\t',
-        dtype=str,
-        keep_default_na=False,
-        low_memory=False,
-    )
+    species_df = read_metadata_tsv(species_tsv)
     if 'scientific_name' not in species_df.columns:
         raise ValueError('species_tsv must contain a scientific_name column.')
     if (limit is not None) and (int(limit) <= 0):

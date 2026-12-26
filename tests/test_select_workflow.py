@@ -360,21 +360,76 @@ class TestSelectMain:
 
 class TestSelectBatchMain:
     @pytest.fixture
-    def planned_batch(self, tmp_path, monkeypatch):
+    def batch_args(self, tmp_path):
         species = tmp_path / 'species.tsv'
         species.write_text('scientific_name\tspecies_token\nFirst\tA\nSecond\tB\n')
         rules = tmp_path / 'rules.tsv'
         write_select_rules(rules, build_test_validate_rows())
         (tmp_path / 'metadata_specieswise').mkdir()
+        return SimpleNamespace(
+            out_dir=str(tmp_path / 'batch'), species_tsv=str(species), select_rules_tsv=str(rules), internal_jobs=1,
+            min_nspots=0, max_sample=2, mark_missing_rank='none', mark_redundant_biosamples=False,
+        )
 
+    @pytest.fixture
+    def planned_batch(self, batch_args, monkeypatch):
         def unexpected_work(*args, **kwargs):
-            pytest.fail('Invalid batch destinations must fail before dispatch or writing')
+            pytest.fail('Invalid batches must fail before dispatch or writing')
 
         for name in ('_run_select_batch_task', 'run_tasks_with_optional_threads', 'atomic_write_dataframe'):
             monkeypatch.setattr('amalgkit.select.' + name, unexpected_work)
-        return SimpleNamespace(
-            out_dir=str(tmp_path / 'batch'), species_tsv=str(species), select_rules_tsv=str(rules), internal_jobs=1,
+        return batch_args
+
+    def test_header_only_species_list_preserves_normalization_summary(self, batch_args):
+        Path(batch_args.species_tsv).write_text('scientific_name\n')
+        summary = Path(batch_args.out_dir) / 'normalization_summary.tsv'
+        summary.parent.mkdir()
+        summary.write_bytes(b'species_token\nprevious\n')
+        with pytest.raises(ValueError, match='No scientific_name entries'):
+            select_main(batch_args)
+        assert summary.read_bytes() == b'species_token\nprevious\n'
+
+    @pytest.mark.parametrize('contents, error', [
+        ('scientific_name\tspecies_token\n  \tA\n\tB\n', 'No scientific_name entries'),
+        ('scientific_name\tspecies_token\nextra\tFirst\tA\n', 'more fields'),
+        ('scientific_name\tscientific_name\nFirst\tSecond\n', 'duplicate.*scientific_name'),
+        ('scientific_name\tspecies_token\tspecies_token\nFirst\tA\tB\n', 'duplicate.*species_token'),
+    ])
+    def test_invalid_species_list_fails_before_dispatch(self, planned_batch, contents, error):
+        Path(planned_batch.species_tsv).write_text(contents)
+        with pytest.raises(ValueError, match=error):
+            select_main(planned_batch)
+        assert not Path(planned_batch.out_dir).exists()
+
+    @pytest.mark.parametrize('contents, error', [
+        ('run\tscientific_name\nextra\t0001\tFirst\n', 'more fields'),
+        ('run\trun\tscientific_name\n0001\tNA\tFirst\n', 'duplicate.*run'),
+        ('run\tspecies_token\tspecies_token\n0001\tA\tB\n', 'duplicate.*species_token'),
+    ])
+    def test_rejects_ambiguous_species_metadata(self, batch_args, tmp_path, contents, error):
+        Path(batch_args.species_tsv).write_text('scientific_name\tspecies_token\nFirst\tA\n')
+        source = tmp_path / 'metadata_specieswise' / 'A' / 'A.metadata.tsv'
+        source.parent.mkdir()
+        source.write_text(contents)
+        with pytest.raises(ValueError, match=error) as exc:
+            select_main(batch_args)
+        assert str(source.resolve()) in str(exc.value)
+        assert not (Path(batch_args.out_dir) / 'A').exists()
+
+    def test_batch_preserves_lexical_identifiers_and_annotations(self, batch_args, tmp_path):
+        Path(batch_args.species_tsv).write_text('scientific_name\tspecies_token\n  \tignored\n NA \t0001\n')
+        source = tmp_path / 'metadata_specieswise' / '0001' / '0001.metadata.tsv'
+        source.parent.mkdir()
+        source.write_text(
+            'run\tscientific_name\tsample_group\tspecies_token.1\tnote\tnote\n'
+            '0001\tNA\tleaf\tNA\t\t001\n'
         )
+        select_main(batch_args)
+        selected = Path(batch_args.out_dir) / '0001' / 'metadata' / 'metadata.tsv'
+        df = pandas.read_csv(selected, sep='\t', dtype=str, keep_default_na=False)
+        assert df[['run', 'scientific_name', 'species_token.1', 'note', 'note.1']].values.tolist() == [
+            ['0001', 'NA', 'NA', '', '001'],
+        ]
 
     @pytest.mark.parametrize('paths', [
         {'summary_tsv': 'batch/select_queue.tsv'},

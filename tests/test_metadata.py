@@ -894,6 +894,33 @@ def test_cached_query_is_reused_only_when_its_fingerprint_matches(tmp_path, monk
     assert cached_second['metadata'].df['run'].tolist() == ['RUN_SECOND']
 
 
+@pytest.mark.parametrize('contents, error', [
+    ('scientific_name\n', 'No scientific_name entries'),
+    ('scientific_name\tspecies_token\n  \tA\n', 'No scientific_name entries'),
+    ('scientific_name\tspecies_token\nextra\tFirst\tA\n', 'more fields'),
+    ('scientific_name\tscientific_name\nFirst\tSecond\n', 'duplicate.*scientific_name'),
+    ('scientific_name\tspecies_token\tspecies_token\nFirst\tA\tB\n', 'duplicate.*species_token'),
+])
+def test_species_list_rejects_empty_or_ambiguous_identifiers(tmp_path, contents, error):
+    path = tmp_path / 'species.tsv'
+    path.write_text(contents)
+    with pytest.raises(ValueError, match=error):
+        _load_species_list(path)
+
+
+def test_species_limit_counts_distinct_nonblank_names(tmp_path):
+    path = tmp_path / 'species.tsv'
+    path.write_text(
+        'scientific_name\tspecies_token\tspecies_token.1\n'
+        '  \tignored\t\n'
+        ' NA \t0001\tx\n'
+        'NA\t0001\ty\n'
+        'Species two\t\tz\n'
+        'Last\t0001\t\n'
+    )
+    assert _load_species_list(path, limit=2, include_tokens=True) == [('NA', '0001'), ('Species two', 'Species_two')]
+
+
 def test_species_list_preserves_valid_explicit_tokens_and_rejects_collisions(tmp_path):
     species_tsv = tmp_path / 'species.tsv'
     pandas.DataFrame(

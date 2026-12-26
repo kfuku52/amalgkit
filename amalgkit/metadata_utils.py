@@ -965,7 +965,7 @@ def read_metadata_tsv(path, *, source_bytes=None):
             # Read one record as data before pandas renames duplicates. Reuse
             # the same handle even if the path is replaced during the read.
             header = pandas.read_csv(handle, header=None, nrows=1, **options).iloc[0].tolist()
-            duplicates = [name for name in ('run', 'scientific_name') if header.count(name) > 1]
+            duplicates = [name for name in ('run', 'scientific_name', 'species_token') if header.count(name) > 1]
             if duplicates:
                 raise ValueError(f"Metadata file {path} contains duplicate column names: {', '.join(duplicates)}")
             handle.seek(0)

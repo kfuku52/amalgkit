@@ -15,7 +15,13 @@ from amalgkit.gsa_select import defer_unknown_count_filter, defer_unknown_count_
 
 from amalgkit.arg_utils import clone_namespace
 from amalgkit.filter_utils import staged_output_dir
-from amalgkit.metadata_utils import Metadata, load_metadata, metadata_species_token_map, SELECT_SAMPLING_STRATEGIES
+from amalgkit.metadata_utils import (
+    Metadata,
+    load_metadata,
+    metadata_species_token_map,
+    read_metadata_tsv,
+    SELECT_SAMPLING_STRATEGIES,
+)
 from amalgkit.output_utils import atomic_write_dataframe
 from amalgkit.parallel_utils import raise_task_failures, resolve_worker_allocation, run_tasks_with_optional_threads
 from amalgkit.runtime_utils import (
@@ -1849,11 +1855,13 @@ def _preflight_select_batch_outputs(outputs, inputs, out_dir, metadata_specieswi
 
 
 def load_select_species_table(path_species_tsv):
-    species_df = pandas.read_csv(path_species_tsv, sep='\t', dtype=str, keep_default_na=False).fillna('')
+    species_df = read_metadata_tsv(path_species_tsv)
     if 'scientific_name' not in species_df.columns:
         raise ValueError('--species_tsv must contain a scientific_name column.')
     species_df['scientific_name'] = species_df['scientific_name'].astype(str).str.strip()
     species_df = species_df.loc[species_df['scientific_name'] != '', :].copy()
+    if species_df.empty:
+        raise ValueError('No scientific_name entries were found in --species_tsv.')
     token_by_species = metadata_species_token_map(species_df, context='select species batch')
     species_df['species_token'] = species_df['scientific_name'].map(token_by_species)
     if species_df['species_token'].duplicated().any():
@@ -1888,13 +1896,7 @@ def _run_select_batch_task(task, args, species_count, select_rules, select_param
     merged_metadata_path = os.path.join(species_source_dir, '{}.metadata.tsv'.format(species_token))
     if not os.path.exists(merged_metadata_path):
         raise FileNotFoundError('Merged metadata not found: {}'.format(merged_metadata_path))
-    merged_df = pandas.read_csv(
-        merged_metadata_path,
-        sep='\t',
-        dtype=str,
-        keep_default_na=False,
-        low_memory=False,
-    ).fillna('')
+    merged_df = read_metadata_tsv(merged_metadata_path)
     metadata = Metadata.from_DataFrame(merged_df)
     metadata = prepare_select_metadata(metadata, select_rules)
     normalized_df = metadata.df.copy(deep=True)

@@ -96,6 +96,11 @@ amalgkit select \
     --select_rules_tsv ./work/select_rules.tsv
 ```
 
+`--species_tsv` must contain a `scientific_name` column. Blank names are ignored.
+If no names remain, `select` stops before creating or replacing batch outputs.
+In both the species list and per-species metadata, rows cannot have more fields
+than the header, and the headers `scientific_name`, `species_token`, and `run` cannot repeat.
+
 Useful batch options:
 
 | Option | Default |
