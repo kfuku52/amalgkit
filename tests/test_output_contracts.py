@@ -1,3 +1,4 @@
+import gzip
 import json
 import os
 
@@ -6,7 +7,7 @@ import pytest
 
 from amalgkit import output_contracts
 from amalgkit.identifier_validation import TargetIdTracker
-from amalgkit.table_io import read_identifier_tsv
+from amalgkit.table_io import read_annotation_tsv, read_identifier_tsv
 
 
 @pytest.fixture(params=['target_id', 'length', 'eff_length', 'est_counts', 'tpm'])
@@ -254,6 +255,53 @@ def test_identifier_reader_preserves_na_ids_without_changing_numeric_na(tmp_path
     frame = read_identifier_tsv(path, index_col=0)
     assert frame.index.tolist() == ['0001', 'NA']
     assert pandas.isna(frame.loc['NA', 'R1'])
+
+
+@pytest.mark.parametrize('first,second', [('0', '1'), ('left', 'right')])
+@pytest.mark.parametrize('reader,options', [
+    (read_identifier_tsv, {'index_col': 0}),
+    (read_identifier_tsv, {'identifier_columns': ('run',), 'index_col': 'run', 'header': 0}),
+    (read_identifier_tsv, {'identifier_columns': (1,)}),
+    (read_annotation_tsv, {'low_memory': False}),
+])
+def test_tsv_readers_reject_implicit_index(tmp_path, reader, options, first, second):
+    path = tmp_path / 'runs.tsv'
+    path.write_text(f'run\tcount\n{first}\t0001\t2\n{second}\tNA\t3\n', encoding='utf-8')
+
+    with pytest.raises(ValueError, match='more fields than its header') as exc:
+        reader(path, **options)
+    assert str(path) in str(exc.value)
+
+
+def test_tsv_readers_accept_header_only_tables(tmp_path):
+    path = tmp_path / 'empty.tsv'
+    path.write_text('\trun\tcount\n', encoding='utf-8')
+
+    for frame in (
+        read_identifier_tsv(path),
+        read_identifier_tsv(path, identifier_columns=('run',)),
+        read_annotation_tsv(path),
+    ):
+        assert frame.empty
+        assert frame.columns.tolist() == ['Unnamed: 0', 'run', 'count']
+
+
+@pytest.mark.parametrize('column', ['count', ''])
+def test_tsv_readers_preserve_explicit_index_and_leading_measurements(tmp_path, column):
+    path = tmp_path / 'runs.tsv.gz'
+    path.write_bytes(gzip.compress(f'{column}\trun\tnote\n1\t0001\t"one\ttwo"\nNA\tNA\t\n'.encode()))
+    label = column or 'Unnamed: 0'
+
+    counts = read_identifier_tsv(path, identifier_columns=('run',), index_col='run')
+    assert counts.index.tolist() == ['0001', 'NA']
+    assert pandas.api.types.is_numeric_dtype(counts[label])
+    assert counts.loc['0001', label] == 1
+    assert pandas.isna(counts.loc['NA', label])
+
+    annotations = read_annotation_tsv(path, index_col='run')
+    assert annotations.loc['0001', 'note'] == 'one\ttwo'
+    assert annotations.loc['NA', label] == 'NA'
+    assert pandas.isna(annotations.loc['NA', 'note'])
 
 
 def test_count_matrix_preserves_positional_ids_and_rejects_implicit_index(tmp_path):

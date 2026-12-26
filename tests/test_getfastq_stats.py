@@ -32,3 +32,15 @@ def test_read_getfastq_stats_row_reports_unreadable_file(tmp_path):
     assert row is None
     assert len(warnings) == 1
     assert 'Failed to read getfastq stats file' in warnings[0]
+
+
+def test_read_getfastq_stats_row_warns_instead_of_matching_shifted_run(tmp_path):
+    path = tmp_path / 'getfastq_stats.tsv'
+    path.write_text('run\tnum_written\n0\tSRR001\t10\n1\tSRR002\t20\n', encoding='utf-8')
+    warnings = []
+
+    row = read_getfastq_stats_row(str(tmp_path), 'SRR001', warning_writer=warnings.append)
+
+    assert row is None
+    assert len(warnings) == 1
+    assert str(path) in warnings[0] and 'more fields than its header' in warnings[0]
