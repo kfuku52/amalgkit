@@ -61,6 +61,24 @@ def test_unknown_command_reports_public_choices():
     assert '_amalgkit_command' not in out.stderr
 
 
+@pytest.mark.parametrize('command, option, reason', [
+    ([], '--unknown', 'unrecognized arguments'),
+    ([], '--log_level', 'invalid choice'),
+    (['quant'], '--index_lock_poll', 'invalid int value'),
+])
+def test_parse_errors_redact_url_parts(command, option, reason):
+    url = 'https://guest@example.org/data?page=2#section3'
+    out = run_cli(*command, f'{option}={url}')
+
+    assert out.returncode == 2
+    assert out.stdout == ''
+    assert 'usage: amalgkit' in out.stderr
+    assert option in out.stderr and reason in out.stderr
+    for part in ('guest', 'page=2', 'section3'):
+        assert part not in out.stderr
+    assert 'https://example.org/data' in out.stderr
+
+
 def test_dataset_list_skips_runtime_banner():
     out = run_cli('dataset', '--list')
     assert out.returncode == 0

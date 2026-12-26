@@ -9,7 +9,15 @@ from amalgkit.cli_utils import (
     positive_float_or_auto,
     strtobool,
 )
+from amalgkit.redaction import redact_url_for_logging
 from amalgkit.subprocess_utils import DEPENDENCY_PROBE_TIMEOUT_SECONDS
+
+
+class _RedactingArgumentParser(argparse.ArgumentParser):
+    """Argparse also uses this class for command subparsers."""
+
+    def error(self, message):
+        super().error(redact_url_for_logging(message))
 
 
 def positive_int(value):
@@ -75,7 +83,7 @@ def correlation_margin(value):
 
 
 def build_parser(command_handlers, command_names, version, prog=None):
-    parser = argparse.ArgumentParser(
+    parser = _RedactingArgumentParser(
         description='A toolkit for cross-species transcriptome amalgamation',
         prog=prog,
     )

@@ -55,6 +55,11 @@ def parser():
     return build_main_parser()
 
 
+def test_successful_parse_preserves_url(parser):
+    url = 'https://guest@example.org/data?page=2#section3'
+    assert parser.parse_args(['quant', '--metadata', url]).metadata == url
+
+
 @pytest.mark.parametrize(
     'command, option, value, expected_type',
     [pytest.param(command, option, value, expected_type, id=f'{command}-{option}-{value}')

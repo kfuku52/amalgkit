@@ -46,11 +46,10 @@ status 1 before the command starts. Use `--debug` before the command to
 print a full traceback on stderr for unexpected errors, including log setup
 failures.
 
-URL userinfo, query strings and fragments are removed from JSON fields,
-exception chains, timeout stderr and debug traceback output. Raw subprocess
-results are retained for programmatic consumers; only displayed diagnostics are
-redacted. Avoid putting credentials in URL paths, which remain visible for
-diagnosis.
+AMALGKIT removes URL userinfo, query strings and fragments from CLI argument
+errors, JSON fields, exception chains, timeout stderr and debug tracebacks.
+Parsed arguments and raw subprocess results remain unchanged. URL hosts and
+paths stay visible for diagnosis, so keep credentials out of paths.
 
 ## Fast feedback
 
