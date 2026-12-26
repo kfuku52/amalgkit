@@ -6,6 +6,7 @@ import pytest
 
 import amalgkit.main as main_module
 from amalgkit.logging_utils import configure_logging
+from amalgkit.parallel_utils import raise_task_failures
 from amalgkit.subprocess_utils import run_logged_command
 
 
@@ -40,6 +41,53 @@ def test_main_default_error_output_remains_concise(monkeypatch, capsys):
 
     stderr = capsys.readouterr().err
     assert stderr == 'ERROR: diagnostic failure\n'
+
+
+def test_main_reports_nested_task_notes_in_order(monkeypatch, capsys):
+    output = OSError('raw output error')
+    output.add_note('Output rollback failed: https://guest@example.org/backup?page=2#section3')
+    output.add_note('Previous output preserved for recovery at: /work/backup')
+    cleanup = OSError('raw cleanup error')
+    cleanup.add_note('Temporary output cleanup failed for /work/staging: permission denied')
+    with pytest.raises(RuntimeError) as inner:
+        raise_task_failures([('write', output)], 'inner failure')
+
+    def handler(_args):
+        try:
+            raise_task_failures([('batch', inner.value), ('cleanup', cleanup)], 'outer failure')
+        except RuntimeError as summary:
+            summary.add_note('Check the output directory.')
+            raise
+
+    monkeypatch.setattr('amalgkit.dataset.dataset_main', handler)
+    assert main_module.main(['amalgkit', 'dataset', '--list']) == 1
+    assert capsys.readouterr().err == (
+        'ERROR: outer failure\n'
+        'Check the output directory.\n'
+        'Output rollback failed: https://example.org/backup\n'
+        'Previous output preserved for recovery at: /work/backup\n'
+        'Temporary output cleanup failed for /work/staging: permission denied\n'
+    )
+
+
+def test_main_visits_shared_task_causes_once_and_ignores_context(monkeypatch, capsys):
+    original = OSError('raw failure')
+    original.add_note('Previous index files preserved for recovery at: /work/index-backup')
+    wrapper = RuntimeError('wrapped failure')
+    wrapper.__cause__ = original
+    original.__cause__ = wrapper
+    original.__context__ = ValueError('unrelated error')
+    original.__context__.add_note('Unrelated context note')
+
+    def handler(_args):
+        raise_task_failures([('first', wrapper), ('second', wrapper)], 'tasks failed')
+
+    monkeypatch.setattr('amalgkit.dataset.dataset_main', handler)
+    assert main_module.main(['amalgkit', 'dataset', '--list']) == 1
+    assert capsys.readouterr().err == (
+        'ERROR: tasks failed\n'
+        'Previous index files preserved for recovery at: /work/index-backup\n'
+    )
 
 
 @pytest.mark.parametrize('debug', [False, True])

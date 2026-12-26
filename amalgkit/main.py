@@ -62,6 +62,24 @@ def build_main_parser():
     )
 
 
+def _concise_error_notes(exc):
+    """Visit explicit causes and grouped tasks in order, ignoring implicit context."""
+    pending = [exc]
+    seen = set()
+    while pending:
+        error = pending.pop()
+        if id(error) in seen:
+            continue
+        seen.add(id(error))
+        for note in getattr(error, '__notes__', ()):
+            if not note.startswith('Parallel task:'):
+                yield note
+        if error.__cause__ is not None:
+            pending.append(error.__cause__)
+        if isinstance(error, BaseExceptionGroup):
+            pending.extend(reversed(error.exceptions))
+
+
 def main(argv=None):
     sanitize_sys_path()
     parser = build_main_parser()
@@ -105,6 +123,6 @@ def main(argv=None):
             return 1
         context = 'Cannot configure logging: ' if logger is None else ''
         sys.stderr.write('ERROR: {}{}\n'.format(context, redact_url_for_logging(exc)))
-        for note in getattr(exc, '__notes__', ()):
+        for note in _concise_error_notes(exc):
             sys.stderr.write(redact_url_for_logging(note) + '\n')
         return 1

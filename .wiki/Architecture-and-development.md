@@ -37,7 +37,9 @@ amalgkit --log_file ./logs/dataset.jsonl --log_level INFO dataset --list
 
 Each event occupies one line of JSON (JSONL) and can include the command,
 run, species, duration, return code or traceback. Errors can also appear as
-plain text on stderr.
+plain text on stderr. When parallel tasks fail, the error summary on stderr
+includes any rollback or cleanup notes and paths to preserved backups,
+even without `--debug`.
 
 An invalid level or misplaced global option gives a usage error (exit 2).
 If the log path is a directory or the file cannot be opened for writing,
