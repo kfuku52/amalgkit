@@ -19,16 +19,32 @@ The full maintainer map and migration rules are in
 
 ## Diagnostic logging
 
-Normal terminal output remains concise. To record structured events, put the
-global options before the command:
+Put global options before the command. Structured logging is off by default.
+Normal command output stays on stdout.
+
+- `--log_file PATH` alone appends events at `INFO` and above to the file only.
+  AMALGKIT creates missing parent directories.
+- `--log_level LEVEL` alone sends events at that level and above to stderr.
+  Choose `DEBUG`, `INFO`, `WARNING` or `ERROR`.
+- With both options, AMALGKIT sends events to stderr and appends them to
+  the file. The selected level applies to both.
 
 ```bash
 amalgkit --log_file ./logs/quant.jsonl quant --out_dir ./work
 amalgkit --log_level DEBUG quant --out_dir ./work
+amalgkit --log_file ./logs/dataset.jsonl --log_level INFO dataset --list
 ```
 
-Each line is JSON and can include command, run/species context, duration,
-return code, or an exception traceback.
+Each event occupies one line of JSON (JSONL) and can include the command,
+run, species, duration, return code or traceback. Errors can also appear as
+plain text on stderr.
+
+An invalid level or misplaced global option gives a usage error (exit 2).
+If the log path is a directory or the file cannot be opened for writing,
+AMALGKIT reports `ERROR: Cannot configure logging` on stderr and exits with
+status 1 before the command starts. Use `--debug` before the command to
+print a full traceback on stderr for unexpected errors, including log setup
+failures.
 
 URL userinfo, query strings and fragments are removed from JSON fields,
 exception chains, timeout stderr and debug traceback output. Raw subprocess

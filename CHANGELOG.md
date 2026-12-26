@@ -5,6 +5,16 @@ Releases provide generated notes only for tagged releases. Patch-only updates
 remain on the default branch and are recorded below; consult this file rather
 than the Releases page for those changes.
 
+### Unreleased
+
+- Show the correct command banner and tool list when using `--log_file` or
+  `--log_level`. If the log file cannot be opened, report the error and exit
+  before the command starts.
+- Clean categorical text in TSV output like other text by trimming surrounding
+  whitespace and replacing runs of tabs and line breaks with a single space.
+- Avoid retrying an injected runner when it raises an internal `TypeError`
+  about the `timeout` keyword. Timeout messages now retain fractional seconds.
+
 ### 0.16.122 - 2026-12-22
 
 - Resume interrupted ENA and GSA range requests from the received prefix
