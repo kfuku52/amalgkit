@@ -9,7 +9,17 @@ than the Releases page for those changes.
 
 - Show the correct command banner and tool list when using `--log_file` or
   `--log_level`. If the log file cannot be opened, report the error and exit
-  before the command starts.
+  before the command starts. Keep the active logging configuration if setup
+  of replacement handlers fails.
+- Reject duplicate required abundance column names in `quant`, `sanity` and
+  `merge`. Merge checks one header record before reading the selected data
+  columns in one pass per input.
+- Report task failures in input order even when labels repeat. Preserve the
+  original `SystemExit` as the cause of the task's `RuntimeError`.
+- Refresh cached dependency probes when the executable path or file identity
+  changes or the executable disappears.
+- Preserve the previous output file if `getfastq` concatenation fails while
+  writing its replacement. Each output is replaced independently.
 - Clean categorical text in TSV output like other text by trimming surrounding
   whitespace and replacing runs of tabs and line breaks with a single space.
 - Avoid retrying an injected runner when it raises an internal `TypeError`

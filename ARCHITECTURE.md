@@ -41,7 +41,7 @@ not low-level reusable algorithms.
 | `gsa_fastq.py` | validated original FASTQ cache, real input counts, and paired spot extraction |
 | `gsa_select.py` / `gsa_snapshot.py` | deferred count-based selection and atomic measured metadata handoff |
 | `getfastq_resume.py` | versioned fingerprints, atomic state serialization and file identities |
-| `parallel_utils.py` | CPU allocation, deterministic task results, traceback-preserving failures |
+| `parallel_utils.py` | CPU allocation, task execution, ordered failures with tracebacks |
 | `subprocess_utils.py` | command execution, timeouts, output decoding, successful probe cache |
 | `logging_utils.py` | namespaced JSONL event logging |
 | `redaction.py` | URL credential redaction at diagnostic output boundaries |
@@ -62,9 +62,11 @@ requires the full matrix. `output_contracts.py` is the source of truth for
 cross-command schemas. Avoid adding a second validator to a producer or to
 `sanity`.
 
-Quant consumers validate their already-loaded columns through the same frame
-contract as the streaming validator. Identifier columns are read as lexical
-tokens before type inference: `0001`, `1`, and `NA` are different identifiers.
+Merge checks one header record for duplicate required names before pandas can
+rename them. It reads the selected columns in one data pass per input and
+applies the same ID and numeric checks as the streaming validator.
+Identifier columns are read as lexical tokens before type inference.
+`0001`, `1`, and `NA` are different identifiers.
 Only empty annotation cells represent missing IDs. Numeric columns retain their
 own NA/finite/nonnegative checks. Merge retains one canonical target-ID vector
 and at most the worker count of transient input vectors.
@@ -89,13 +91,21 @@ attach its recovery path to the original exception. Cleanup must never delete
 an un-restored backup. Private FASTQ links are retired as directory entries;
 their original source files are not owned or removed by AMALGKIT.
 
-Parallel callers receive failures in input order. When a workflow must stop,
-use `raise_task_failures`: the outer exception retains the established concise
-message and type, while its `ExceptionGroup` cause holds each original traceback.
+`run_tasks_with_optional_threads` reports failures in input order, one per
+failed occurrence even when labels repeat. Results remain keyed by label.
+`raise_task_failures` keeps the requested summary type and message. Its
+`ExceptionGroup` cause preserves the same order and worker tracebacks.
+For a task that raises `SystemExit`, the group contains a `RuntimeError`
+with the original `SystemExit` as its cause.
 
-External-tool discovery in the startup banner is PATH-only. Commands perform
-the authoritative version/help probe with a 30-second default and reuse a
-successful probe within the process.
+The startup banner checks external tools by path only. Version/help probes
+use a 30-second default timeout. Only successful probes with the default
+runner enter the process-local cache in `probe_dependency_command`. The key
+includes the original `argv[0]`, remaining arguments and timeout. Each lookup
+rechecks the executable's absolute path, device, inode, size, mtime and ctime
+(both timestamps in nanoseconds). If the identity changes or is unavailable,
+the cache drops the entry and the probe runs again. Results without an identity
+are never cached. Long-lived callers can use `clear_dependency_probe_cache()`.
 
 ## Incremental modernization
 

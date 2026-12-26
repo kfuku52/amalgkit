@@ -46,13 +46,23 @@ This selection check was fixed in 0.16.94. If an earlier merge included
 unselected runs, rerun `merge` and the affected downstream stages; upgrading
 does not rewrite existing results.
 
-Each abundance table must contain data rows, unique nonempty `target_id` values,
-and finite nonnegative reference lengths, effective lengths, counts and TPM.
-Each selected run also needs valid quant run-info JSON, including a mapping
-percentage from 0 to 100. Invalid inputs stop
-the merge with the run, path and offending column in the error; previously
-published merge outputs remain intact. Validation shares the quant/sanity
-contract and does not reread abundance tables.
+The header of `quant/<run>/<run>_abundance.tsv` must contain `target_id`,
+`length`, `eff_length`, `est_counts` and `tpm` exactly once each.
+Extra columns are ignored, including `est_counts.1` and repeated
+`note` columns.
+
+For each input, `merge` checks one record (the full TSV header), then makes
+one pass over the data to read and validate the five selected columns.
+If you see `duplicate column names`, use the run and path in the error to
+inspect the original TSV header as plain text. Look for the named column
+twice, including quoted copies such as `est_counts` and `"est_counts"`.
+Regenerate the ambiguous table before retrying.
+
+As in `quant` and `sanity`, tables need data rows, unique nonempty `target_id`
+values and finite nonnegative reference lengths, effective lengths, counts and
+TPM. Each selected run also needs valid quant run-info JSON with a mapping
+percentage from 0 to 100.
+If validation fails, `merge` leaves the previous merge directory in place.
 
 For confirmed older **kallisto** outputs that have no run-info JSON, pass
 `--legacy_kallisto_run_info`. This records `backend=kallisto` and
