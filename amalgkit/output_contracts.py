@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import math
 import os
-from collections.abc import Iterable, Sequence
+from collections.abc import Generator, Iterable, Sequence
+from contextlib import closing
+from io import StringIO
 from typing import Any
 
 import numpy
@@ -83,6 +85,16 @@ def _check_quant_columns(header: Sequence[str], columns: Sequence[str]) -> None:
         raise ValueError(f"duplicate column names: {', '.join(duplicates)}.")
 
 
+def _selects_full_header(header: Sequence[str], columns: Sequence[str]) -> bool:
+    # Even an all-column usecols list can make pandas silently drop surplus fields.
+    return len(header) == len(columns) and set(header) == set(columns)
+
+
+def _reject_implicit_index(frame: pandas.DataFrame, context: str) -> None:
+    if not isinstance(frame.index, pandas.RangeIndex):
+        raise ValueError(f"{context} contains more fields than its header.")
+
+
 def read_quant_abundance(
     path: str,
     value_columns: Sequence[str],
@@ -96,9 +108,17 @@ def read_quant_abundance(
     try:
         header = _read_table_header(path).iloc[0].tolist()
         _check_quant_columns(header, columns)
-        frame = read_identifier_tsv(path, identifier_columns=("target_id",), usecols=columns)
+        full_header = _selects_full_header(header, columns)
+        # The C parser can also truncate the first row of each internal batch.
+        frame = read_identifier_tsv(
+            path,
+            identifier_columns=("target_id",),
+            usecols=None if full_header else columns,
+            low_memory=not full_header,
+        )
     except Exception as exc:
         raise ValueError(f"Failed to read {context}: {exc}") from exc
+    _reject_implicit_index(frame, context)
     if frame.empty:
         raise ValueError(f"{context} did not contain any data rows.")
     ids = frame["target_id"].str.strip()
@@ -144,8 +164,7 @@ def read_count_matrix(path: str, *, allow_positional_id: bool = False) -> pandas
         header[0] = "target_id"
     _check_matrix_columns(header, context)
     frame = read_identifier_tsv(path, identifier_columns=("target_id",), names=header, header=0, low_memory=False)
-    if not isinstance(frame.index, pandas.RangeIndex):
-        raise ValueError(f"{context} contains more fields than its header.")
+    _reject_implicit_index(frame, context)
     columns = [column for column in header if column != "target_id"]
     error = validate_table_frame(frame, ["target_id"], context, numeric_nonnegative_columns=columns)
     if error:
@@ -160,6 +179,32 @@ def read_count_matrix(path: str, *, allow_positional_id: bool = False) -> pandas
             frame[column] = pandas.to_numeric(frame[column], errors="raise")
     frame.index = pandas.Index(frame.pop("target_id"), name="target_id")
     return frame
+
+
+def _quant_chunks(path: str, context: str, chunk_size: int) -> Generator[pandas.DataFrame, None, None]:
+    # The C parser can drop surplus fields at the start of a new chunk.
+    # Parse each bounded batch independently so an implicit index is visible.
+    def parse(lines: list[str]) -> pandas.DataFrame:
+        frame = pandas.read_csv(StringIO("".join(lines)), sep="\t", converters={"target_id": str}, low_memory=False)
+        _reject_implicit_index(frame, context)
+        return frame
+
+    with open(path, encoding="utf-8-sig", newline="") as source:
+        header = next(line for line in source if line.strip())
+        lines = [header]
+        quoted = False
+        for line in source:
+            lines.append(line)
+            # A quoted field may include newlines. Escaped quotes occur in pairs.
+            if '"' in line:
+                for field in line.split("\t"):
+                    if (quoted or field.startswith('"')) and field.count('"') % 2:
+                        quoted = not quoted
+            if len(lines) > chunk_size and not quoted:
+                yield parse(lines)
+                lines = [header]
+        if len(lines) > 1:
+            yield parse(lines)
 
 
 def validate_nonempty_table(
@@ -181,9 +226,10 @@ def validate_nonempty_table(
     try:
         preview = _read_table_header(path, comment=comment, check_data_row=require_data_rows)
         header = preview.iloc[0].tolist()
+        is_quant = set(QUANT_ABUNDANCE_REQUIRED_COLUMNS).issubset(required_columns)
         if numeric_nonnegative_columns is None:
             _check_matrix_columns(header, context)
-        elif set(QUANT_ABUNDANCE_REQUIRED_COLUMNS).issubset(required_columns):
+        elif is_quant:
             _check_quant_columns(header, QUANT_ABUNDANCE_REQUIRED_COLUMNS)
     except Exception as exc:
         return f"Failed to read {context}: {exc}"
@@ -209,21 +255,23 @@ def validate_nonempty_table(
     if not scan_columns:
         return ""
 
+    full_quant = is_quant and numeric_nonnegative_columns is not None and _selects_full_header(header, scan_columns)
     saw_data_row = False
     try:
-        with (
-            TargetIdTracker() as seen_target_ids,
-            pandas.read_csv(
+        if full_quant and comment is None and os.fspath(path).endswith(".tsv") and chunk_size > 0:
+            chunks = _quant_chunks(path, context, chunk_size)
+        else:
+            chunks = pandas.read_csv(
                 path,
                 sep="\t",
                 header=0,
                 comment=comment,
-                usecols=None if numeric_nonnegative_columns is None else scan_columns,
+                usecols=None if numeric_nonnegative_columns is None or full_quant else scan_columns,
                 chunksize=chunk_size,
                 low_memory=False,
                 converters={"target_id": str},
-            ) as chunks,
-        ):
+            )
+        with closing(chunks), TargetIdTracker() as seen_target_ids:
             for chunk in chunks:
                 saw_data_row = saw_data_row or chunk.shape[0] > 0
                 error = validate_table_frame(

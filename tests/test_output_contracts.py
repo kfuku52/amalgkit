@@ -44,10 +44,88 @@ def test_quant_reader_rejects_duplicate_headers(ambiguous_abundance):
     assert 'duplicate' in str(exc.value) and column in str(exc.value)
 
 
+@pytest.mark.parametrize('prefix,values', [
+    ('0\t', output_contracts.QUANT_ABUNDANCE_NUMERIC_COLUMNS),
+    ('0\t', ['est_counts']),
+    ('0\t42\t', ['est_counts']),
+])
+def test_quant_reader_rejects_surplus_leading_fields(tmp_path, prefix, values):
+    path = tmp_path / 'R1_abundance.tsv'
+    path.write_text(
+        'target_id\tlength\teff_length\test_counts\ttpm\n'
+        f'{prefix}0001\t1000\t900\t4.5\t750000\n',
+        encoding='utf-8',
+    )
+    context = f'quant output for R1 ({path})'
+
+    with pytest.raises(ValueError, match='more fields than its header') as exc:
+        output_contracts.read_quant_abundance(str(path), values, context)
+
+    assert context in str(exc.value)
+
+
+@pytest.fixture
+def surplus_after_preview(tmp_path):
+    path = tmp_path / 'R1_abundance.tsv'
+    # All requested names, in a different order. Truncation would yield a count of 900.
+    path.write_text(
+        'length\ttarget_id\teff_length\test_counts\ttpm\n'
+        '1000\tNA\t900\t1.5\t250000\n'
+        '0\t1000\t0001\t900\t4.5\t750000\n',
+        encoding='utf-8',
+    )
+    return path
+
+
+def test_quant_reader_rejects_surplus_fields_after_preview(surplus_after_preview):
+    path = surplus_after_preview
+    context = f'quant output for R1 ({path})'
+    with pytest.raises(ValueError) as exc:
+        output_contracts.read_quant_abundance(str(path), output_contracts.QUANT_ABUNDANCE_NUMERIC_COLUMNS, context)
+
+    assert context in str(exc.value) and 'field' in str(exc.value)
+
+
+@pytest.mark.parametrize('chunk_size', [1, 2])
+def test_streamed_quant_rejects_surplus_fields_after_preview(surplus_after_preview, chunk_size):
+    path = surplus_after_preview
+    context = f'quant abundance table {path}'
+    error = output_contracts.validate_nonempty_table(
+        str(path), output_contracts.QUANT_ABUNDANCE_REQUIRED_COLUMNS, context,
+        numeric_nonnegative_columns=output_contracts.QUANT_ABUNDANCE_NUMERIC_COLUMNS,
+        chunk_size=chunk_size,
+    )
+
+    assert context in error and 'field' in error
+
+
+@pytest.mark.parametrize('target_id', ['"a\tb"', 'x' * 131073], ids=['quoted-tab', 'long-id'])
+def test_quant_validator_accepts_lexical_ids_in_exact_header(tmp_path, target_id):
+    path = tmp_path / 'R1_abundance.tsv'
+    path.write_text(
+        '\ufeff\nlength\ttarget_id\teff_length\test_counts\ttpm\n'
+        '1000\t0001\t900\t4.5\t750000\n'
+        '  \n'
+        '1000\t1\t900\t1.5\t250000\n'
+        '1000\tNA\t900\t0\t0\n'
+        '1000\t"a\n\nb"\t900\t0\t0\n'
+        '1000\t"a\nb"\t900\t0\t0\n'
+        f'1000\t{target_id}\t900\t0\t0\n',
+        encoding='utf-8',
+    )
+    (tmp_path / 'R1_run_info.json').write_text('{"p_pseudoaligned": 90}', encoding='utf-8')
+
+    assert output_contracts.validate_quant_output_files('R1', str(tmp_path)) == (True, '')
+    assert output_contracts.validate_nonempty_table(
+        str(path), output_contracts.QUANT_ABUNDANCE_REQUIRED_COLUMNS, 'quant output for R1',
+        numeric_nonnegative_columns=output_contracts.QUANT_ABUNDANCE_NUMERIC_COLUMNS, chunk_size=1,
+    ) == ''
+
+
 def test_quant_reader_accepts_partial_table_with_extra_columns(tmp_path):
     path = tmp_path / 'R1_abundance.tsv'
     path.write_text(
-        '\ufeff\n"target_id"\tnote\test_counts\tnote\n0001\ta\t4.5\tb\nNA\tc\t1.5\td\n',
+        '\ufeff\n"target_id"\tnote\test_counts\tnote\n0001\t"a\tb"\t4.5\tb\nNA\tc\t1.5\td\n',
         encoding='utf-8',
     )
     frame = output_contracts.read_quant_abundance(str(path), ['est_counts'], 'quant output for R1')

@@ -359,22 +359,27 @@ class TestMergeFastpStatsIntoMetadata:
         assert observed['max_workers'] == 1
 
 
-def test_merge_species_quant_tables_single_pass_reads(tmp_path, monkeypatch):
+@pytest.mark.parametrize('extra_column', [False, True], ids=['exact-header', 'extra-column'])
+def test_merge_species_quant_tables_single_pass_reads(tmp_path, monkeypatch, extra_column):
     quant_dir = tmp_path / 'quant'
     merge_dir = tmp_path / 'merge'
     (quant_dir / 'SRR001').mkdir(parents=True)
     (quant_dir / 'SRR002').mkdir(parents=True)
+    selected = ['target_id', 'length', 'eff_length', 'est_counts', 'tpm']
     read_calls = {}
     for run, base in [('SRR001', 1.0), ('SRR002', 10.0)]:
         path = quant_dir / run / f'{run}_abundance.tsv'
         read_calls[path] = []
-        pandas.DataFrame({
-            'target_id': ['tx1', 'tx2'],
+        table = pandas.DataFrame({
+            'target_id': ['0001', 'NA'],
             'length': 100.0,
             'eff_length': [base + 0.1, base + 0.2],
             'est_counts': [base + 0.3, base + 0.4],
             'tpm': [base + 0.5, base + 0.6],
-        }).to_csv(path, sep='\t', index=False)
+        })
+        if extra_column:
+            table.insert(1, 'note', 'quoted\ttext')
+        table.to_csv(path, sep='\t', index=False)
 
     write_run_info_for_quant_tables(quant_dir)
     metadata = Metadata.from_DataFrame(pandas.DataFrame({
@@ -386,27 +391,33 @@ def test_merge_species_quant_tables_single_pass_reads(tmp_path, monkeypatch):
     original_read_csv = pandas.read_csv
 
     def counting_read_csv(path, *args, **kwargs):
+        frame = original_read_csv(path, *args, **kwargs)
         if str(path).endswith('_abundance.tsv'):
-            read_calls[pathlib.Path(path)].append(kwargs)
-        return original_read_csv(path, *args, **kwargs)
+            read_calls[pathlib.Path(path)].append((kwargs, frame.columns.tolist()))
+        return frame
 
     monkeypatch.setattr('amalgkit.merge.pandas.read_csv', counting_read_csv)
     n = merge_species_quant_tables('Species A', metadata, str(quant_dir), str(merge_dir))
     assert n == 2
     for calls in read_calls.values():
         assert len(calls) == 2
-        preview, data = calls
+        (preview, _), (data, columns) = calls
         assert preview['sep'] == '\t'
         assert preview['header'] is None
         assert preview['nrows'] == 1
         assert preview.get('usecols') is None
         assert data.get('nrows') is None
-        assert tuple(data['usecols']) == ('target_id', 'length', 'eff_length', 'est_counts', 'tpm')
+        assert columns == selected
+        if extra_column:
+            assert data['usecols'] == selected
+        else:
+            assert data.get('usecols') is None
     assert (merge_dir / 'Species_A' / 'Species_A_eff_length.tsv').exists()
     assert (merge_dir / 'Species_A' / 'Species_A_est_counts.tsv').exists()
     assert (merge_dir / 'Species_A' / 'Species_A_tpm.tsv').exists()
-    eff = pandas.read_csv(merge_dir / 'Species_A' / 'Species_A_eff_length.tsv', sep='\t')
+    eff = pandas.read_csv(merge_dir / 'Species_A' / 'Species_A_eff_length.tsv', sep='\t', keep_default_na=False)
     assert list(eff.columns) == ['target_id', 'SRR001', 'SRR002']
+    assert eff['target_id'].tolist() == ['0001', 'NA']
 
 
 @pytest.mark.parametrize('species_name', ['Species A/B', '日本語'])
@@ -551,6 +562,37 @@ def test_merge_species_quant_tables_rejects_duplicate_measurement_header(tmp_pat
 
     assert str(path) in str(exc.value)
     assert not list(merge_dir.rglob('*.tsv'))
+
+
+@pytest.mark.integration
+def test_merge_rejects_implicit_index_even_when_target_ids_match(tmp_path):
+    quant_dir = tmp_path / 'quant'
+    for run, prefix in [('R1', ''), ('R2', '0\t')]:
+        path = quant_dir / run / f'{run}_abundance.tsv'
+        path.parent.mkdir(parents=True)
+        path.write_text(
+            'target_id\tlength\teff_length\test_counts\ttpm\tnote\n'
+            f'{prefix}0001\t1000\t900\t4.5\t750000\t"extra\ttext"\n',
+            encoding='utf-8',
+        )
+    write_run_info_for_quant_tables(quant_dir)
+    metadata = tmp_path / 'metadata.tsv'
+    metadata.write_text('run\tscientific_name\texclusion\nR1\tSpecies A\tno\nR2\tSpecies A\tno\n')
+    merge_dir = tmp_path / 'merge'
+    (merge_dir / 'Species_A').mkdir(parents=True)
+    prior = {
+        merge_dir / 'metadata.tsv': 'previous metadata',
+        merge_dir / 'Species_A' / 'Species_A_est_counts.tsv': 'previous counts',
+    }
+    for path, content in prior.items():
+        path.write_text(content)
+
+    args = SimpleNamespace(out_dir=str(tmp_path), metadata=str(metadata), internal_jobs=1)
+    with pytest.raises(ValueError, match='run R2.*more fields than its header') as exc:
+        merge_main(args)
+
+    assert str(quant_dir / 'R2' / 'R2_abundance.tsv') in str(exc.value)
+    assert {p: p.read_text() for p in merge_dir.rglob('*') if p.is_file()} == prior
 
 
 def test_merge_species_quant_tables_reports_run_when_required_column_missing(tmp_path):
