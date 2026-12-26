@@ -109,6 +109,18 @@ Default report path:
 out_dir/sanity/sanity_report.json
 ```
 
+Before running any checks or replacing files, `sanity` inspects existing
+destinations for the report, summary, issues, runtime log and the selected
+checks' missing-item and rerun lists. It checks `sanity_comparison.tsv` only
+when a comparison will be written. A symbolic link, a non-regular file or
+an output that refers to the metadata input stops the run. This includes
+hard links to the metadata. Other regular files can be replaced.
+
+`sanity` rejects a symbolic link at the report path before reading it.
+Read-only inputs such as `--metadata` may still use symbolic links.
+Each file is replaced atomically. A later write failure can leave earlier
+files updated.
+
 When a previous report has a usable summary, `sanity` writes
 `sanity_comparison.tsv` with changes in unavailable and warning counts for
 each check. The first run skips comparison silently.

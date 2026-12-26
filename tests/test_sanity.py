@@ -4,6 +4,7 @@ import pytest
 import pandas
 import numpy as np
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 from amalgkit.exceptions import AmalgkitExit
 from amalgkit.sanity import (
@@ -1228,6 +1229,96 @@ class TestSanityMain:
         (output_dir / 'sanity_comparison.tsv').mkdir()
         with pytest.raises(IsADirectoryError, match='sanity_comparison.tsv'):
             sanity_main(args)
+
+    @pytest.fixture
+    def destination_run(self, tmp_path, monkeypatch):
+        metadata = tmp_path / 'metadata.tsv'
+        metadata.write_text('run\tscientific_name\n0001\tSp1\n')
+        output_dir = tmp_path / 'out' / 'sanity'
+        output_dir.mkdir(parents=True)
+        (output_dir / 'sanity_summary.tsv').write_text('old summary')
+        runner = Mock(return_value=(_build_sanity_summary_row('quant', 'runs', ['0001'], [], tmp_path), []))
+        monkeypatch.setattr('amalgkit.sanity.run_sanity_check_quant', runner)
+        return make_sanity_args(tmp_path, metadata=str(metadata), check='quant'), output_dir, runner
+
+    @pytest.mark.parametrize('filename', ['sanity_report.json', 'sanity_runtime.log', 'sanity_issues.tsv'])
+    def test_output_link_rejected_before_read_or_replacement(self, destination_run, tmp_path, capsys, filename):
+        args, output_dir, runner = destination_run
+        target = tmp_path / 'target'
+        target.write_text('invalid JSON')
+        link = output_dir / filename
+        link.symlink_to(target)
+
+        with pytest.raises(ValueError, match=filename):
+            sanity_main(args)
+
+        assert (output_dir / 'sanity_summary.tsv').read_text() == 'old summary'
+        assert link.is_symlink() and target.read_text() == 'invalid JSON'
+        assert 'Skipping comparison' not in capsys.readouterr().err
+        runner.assert_not_called()
+
+    @pytest.mark.parametrize('filename', [
+        'sanity_report.json', 'sanity_comparison.tsv', 'SRA_IDs_without_quant.txt',
+        'rerun_quant_run_ids.txt', 'rerun_merge_species.txt',
+    ])
+    def test_non_file_blocks_all_selected_checks(self, destination_run, monkeypatch, filename):
+        args, output_dir, runner = destination_run
+        args.check = 'quant,merge'
+        monkeypatch.setattr('amalgkit.sanity.run_sanity_check_merge', runner)
+        if filename == 'sanity_comparison.tsv':
+            (output_dir / 'sanity_report.json').write_text(json.dumps({'summary': [previous_summary_row()]}))
+        (output_dir / filename).mkdir()
+
+        with pytest.raises(IsADirectoryError, match=filename):
+            sanity_main(args)
+
+        assert (output_dir / 'sanity_summary.tsv').read_text() == 'old summary'
+        runner.assert_not_called()
+
+    @pytest.mark.parametrize('alias', ['direct', 'symlink', 'hardlink'])
+    def test_output_cannot_replace_metadata(self, destination_run, tmp_path, alias):
+        args, output_dir, runner = destination_run
+        metadata = tmp_path / 'metadata.tsv'
+        original = metadata.read_bytes()
+        log = output_dir / 'sanity_runtime.log'
+        if alias == 'hardlink':
+            log.hardlink_to(metadata)
+        else:
+            metadata.rename(log)
+            if alias == 'symlink':
+                metadata.symlink_to(log)
+            else:
+                args.metadata = str(log)
+
+        with pytest.raises(ValueError, match='metadata'):
+            sanity_main(args)
+
+        assert log.read_bytes() == original
+        assert os.path.samefile(args.metadata, log)
+        assert (output_dir / 'sanity_summary.tsv').read_text() == 'old summary'
+        runner.assert_not_called()
+
+    @pytest.mark.parametrize('invalid_report', [False, True])
+    def test_unused_destinations_and_linked_input_are_allowed(self, destination_run, tmp_path, invalid_report):
+        args, output_dir, runner = destination_run
+        metadata = tmp_path / 'metadata.tsv'
+        linked_input = tmp_path / 'input'
+        linked_input.symlink_to(metadata)
+        args.metadata = str(linked_input)
+        report = output_dir / 'sanity_report.json'
+        if invalid_report:
+            report.write_text('invalid')
+        comparison = output_dir / 'sanity_comparison.tsv'
+        comparison.symlink_to(metadata)
+        (output_dir / 'rerun_merge_species.txt').mkdir()
+
+        sanity_main(args)
+
+        runner.assert_called_once()
+        assert (output_dir / 'sanity_summary.tsv').read_text() != 'old summary'
+        assert json.loads(report.read_text())['comparison_path'] == ''
+        assert comparison.is_symlink() and linked_input.is_symlink()
+        assert metadata.read_text() == 'run\tscientific_name\n0001\tSp1\n'
 
     def test_check_and_filter_options_limit_selected_runners_and_write_comparison(self, tmp_path, monkeypatch):
         out_dir = tmp_path / 'out'

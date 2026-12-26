@@ -5,6 +5,7 @@ import pandas
 from amalgkit.table_io import read_identifier_tsv
 import re
 import shlex
+import stat
 import sys
 
 from amalgkit.arg_utils import clone_namespace
@@ -66,6 +67,26 @@ _validate_nonempty_table = validate_nonempty_table
 
 QUANT_INDEX_SUFFIXES = ('.idx', '.mmi', '.sfi')
 QUANT_INDEX_READY_MARKER_SUFFIX = '.amalgkit.ready.json'
+
+_SUMMARY_FILENAME = 'sanity_summary.tsv'
+_ISSUES_FILENAME = 'sanity_issues.tsv'
+_RUNTIME_LOG_FILENAME = 'sanity_runtime.log'
+_REPORT_FILENAME = 'sanity_report.json'
+_COMPARISON_FILENAME = 'sanity_comparison.tsv'
+_MISSING_FILENAMES = {
+    'getfastq': 'SRA_IDs_without_fastq.txt',
+    'index': 'species_without_index.txt',
+    'quant': 'SRA_IDs_without_quant.txt',
+}
+_RERUN_FILENAMES = {
+    'getfastq': 'rerun_getfastq_run_ids.txt',
+    'index': 'rerun_index_species.txt',
+    'quant': 'rerun_quant_run_ids.txt',
+    'merge': 'rerun_merge_species.txt',
+    'busco': 'rerun_busco_species.txt',
+    'finalize': 'rerun_finalize_species.txt',
+}
+SANITY_CHECK_NAMES = list(_RERUN_FILENAMES)
 
 
 def list_duplicates(seq):
@@ -422,7 +443,7 @@ def check_getfastq_outputs(args, sra_ids, metadata, output_dir):
 
     _write_unavailable_items(
         output_dir=output_dir,
-        filename="SRA_IDs_without_fastq.txt",
+        filename=_MISSING_FILENAMES['getfastq'],
         item_ids=data_unavailable,
         label="SRA IDs without getfastq output",
     )
@@ -568,7 +589,7 @@ def check_quant_index(args, uni_species, output_dir, species_token_by_name=None)
     issues = _inspect_quant_references(args, tokens)
     missing = set(_collect_error_targets(issues, 'species'))
     unavailable = [name for name in tokens if name in missing]
-    _write_unavailable_items(output_dir, 'species_without_index.txt', unavailable, 'species without index')
+    _write_unavailable_items(output_dir, _MISSING_FILENAMES['index'], unavailable, 'species without index')
     return [name for name in tokens if name not in missing], unavailable
 
 
@@ -644,7 +665,7 @@ def check_quant_output(args, sra_ids, output_dir):
 
     _write_unavailable_items(
         output_dir=output_dir,
-        filename="SRA_IDs_without_quant.txt",
+        filename=_MISSING_FILENAMES['quant'],
         item_ids=data_unavailable,
         label="SRA IDs without quant output",
     )
@@ -654,7 +675,6 @@ def check_quant_output(args, sra_ids, output_dir):
     return data_available, data_unavailable
 
 
-SANITY_CHECK_NAMES = ['getfastq', 'index', 'quant', 'merge', 'busco', 'finalize']
 def _resolve_sanity_check_path(args, subdir_name, attr_name):
     custom_path = getattr(args, attr_name, None)
     if custom_path:
@@ -1042,7 +1062,7 @@ def _now_iso_for_runtime_log():
 
 def _write_sanity_runtime_log(output_dir, started_at_iso):
     """Record the non-reproducible wall-clock run time outside the compared report."""
-    runtime_log_path = os.path.join(output_dir, 'sanity_runtime.log')
+    runtime_log_path = os.path.join(output_dir, _RUNTIME_LOG_FILENAME)
     with atomic_output_path(runtime_log_path, suffix='.log') as temporary_path:
         with open(temporary_path, 'w', encoding='utf-8') as handle:
             handle.write('amalgkit sanity run started at {}\n'.format(started_at_iso))
@@ -1050,7 +1070,7 @@ def _write_sanity_runtime_log(output_dir, started_at_iso):
 
 
 def _write_sanity_summary(output_dir, summary_rows):
-    summary_path = os.path.join(output_dir, 'sanity_summary.tsv')
+    summary_path = os.path.join(output_dir, _SUMMARY_FILENAME)
     summary_df = pandas.DataFrame(summary_rows, columns=[
         'check',
         'target_type',
@@ -1070,7 +1090,7 @@ def _write_sanity_summary(output_dir, summary_rows):
 
 
 def _write_sanity_issues(output_dir, issues):
-    issues_path = os.path.join(output_dir, 'sanity_issues.tsv')
+    issues_path = os.path.join(output_dir, _ISSUES_FILENAME)
     issues_df = pandas.DataFrame(issues, columns=[
         'check',
         'severity',
@@ -1107,7 +1127,7 @@ def _has_comparable_sanity_summary(payload):
 
 
 def _load_previous_sanity_report(output_dir):
-    report_path = os.path.join(output_dir, 'sanity_report.json')
+    report_path = os.path.join(output_dir, _REPORT_FILENAME)
     if not os.path.isfile(report_path):
         return None
     try:
@@ -1123,7 +1143,7 @@ def _load_previous_sanity_report(output_dir):
 
 
 def _write_sanity_report_json(output_dir, payload):
-    report_path = os.path.join(output_dir, 'sanity_report.json')
+    report_path = os.path.join(output_dir, _REPORT_FILENAME)
     with atomic_output_path(report_path, suffix='.json') as temporary_path:
         with open(temporary_path, 'w', encoding='utf-8') as handle:
             json.dump(payload, handle, indent=2, sort_keys=True)
@@ -1162,7 +1182,7 @@ def _write_sanity_comparison(output_dir, previous_payload, summary_rows):
         })
     if not comparison_rows:
         return ''
-    comparison_path = os.path.join(output_dir, 'sanity_comparison.tsv')
+    comparison_path = os.path.join(output_dir, _COMPARISON_FILENAME)
     atomic_write_dataframe(
         pandas.DataFrame(comparison_rows),
         comparison_path,
@@ -1415,11 +1435,11 @@ def run_sanity_check_getfastq(args, metadata, uni_species, sra_ids, output_dir, 
             issues.extend(_validate_getfastq_content(metadata, sra_id, root_path, metadata_path, run_files_map))
     rerun_manifest_path = _write_manifest(
         output_dir,
-        'rerun_getfastq_run_ids.txt',
+        _RERUN_FILENAMES['getfastq'],
         _collect_error_targets(issues, 'run'),
         'getfastq rerun run IDs',
     )
-    report_path = os.path.join(output_dir, 'SRA_IDs_without_fastq.txt') if unavailable else ''
+    report_path = os.path.join(output_dir, _MISSING_FILENAMES['getfastq']) if unavailable else ''
     row = _build_sanity_summary_row('getfastq', 'runs', checked_runs, issues, root_path, report_path, rerun_manifest_path)
     return row, issues
 
@@ -1496,11 +1516,11 @@ def run_sanity_check_quant(args, metadata, uni_species, sra_ids, output_dir, met
             issues.extend(_validate_quant_content(sra_id, root_path, metadata_path))
     rerun_manifest_path = _write_manifest(
         output_dir,
-        'rerun_quant_run_ids.txt',
+        _RERUN_FILENAMES['quant'],
         _collect_error_targets(issues, 'run'),
         'quant rerun run IDs',
     )
-    report_path = os.path.join(output_dir, 'SRA_IDs_without_quant.txt') if unavailable else ''
+    report_path = os.path.join(output_dir, _MISSING_FILENAMES['quant']) if unavailable else ''
     row = _build_sanity_summary_row('quant', 'runs', checked_runs, issues, root_path, report_path, rerun_manifest_path)
     return row, issues
 
@@ -1514,7 +1534,7 @@ def run_sanity_check_index(args, metadata, uni_species, sra_ids, output_dir, met
                                      fasta_dir=getattr(args, 'fasta_dir', 'inferred'))
     issues = _inspect_quant_references(reference_args, tokens, metadata=metadata, runs=sra_ids, metadata_path=metadata_path)
     unavailable = _collect_error_targets(issues, 'species')
-    _write_unavailable_items(output_dir, 'species_without_index.txt', unavailable, 'species without index')
+    _write_unavailable_items(output_dir, _MISSING_FILENAMES['index'], unavailable, 'species without index')
 
     stems = {normalize_species_token(token) for token in tokens.values()}
     for entry in _list_root_entries(root_path):
@@ -1534,11 +1554,11 @@ def run_sanity_check_index(args, metadata, uni_species, sra_ids, output_dir, met
                                    'Index file does not match any species from the filtered metadata.', 'review_or_cleanup'))
     rerun_manifest_path = _write_manifest(
         output_dir,
-        'rerun_index_species.txt',
+        _RERUN_FILENAMES['index'],
         _collect_error_targets(issues, 'species'),
         'index rerun species',
     )
-    report_path = os.path.join(output_dir, 'species_without_index.txt') if unavailable else ''
+    report_path = os.path.join(output_dir, _MISSING_FILENAMES['index']) if unavailable else ''
     row = _build_sanity_summary_row('index', 'species', checked_species, issues, root_path, report_path, rerun_manifest_path)
     return row, issues
 
@@ -1678,7 +1698,7 @@ def run_sanity_check_merge(args, metadata, uni_species, sra_ids, output_dir, met
         issues.extend(_validate_orphan_entries('merge', root_path, expected_entries, 'species'))
     rerun_manifest_path = _write_manifest(
         output_dir,
-        'rerun_merge_species.txt',
+        _RERUN_FILENAMES['merge'],
         _collect_rerun_manifest_targets(issues, 'species', include_global=True),
         'merge rerun targets',
     )
@@ -1773,7 +1793,7 @@ def run_sanity_check_busco(args, metadata, uni_species, sra_ids, output_dir, met
         issues.extend(_validate_orphan_entries('busco', root_path, expected_entries, 'species'))
     rerun_manifest_path = _write_manifest(
         output_dir,
-        'rerun_busco_species.txt',
+        _RERUN_FILENAMES['busco'],
         _collect_rerun_manifest_targets(issues, 'species', include_global=True),
         'busco rerun targets',
     )
@@ -1970,12 +1990,47 @@ def run_sanity_check_finalize(args, metadata, uni_species, sra_ids, output_dir, 
         issues.extend(_validate_orphan_entries('finalize', root_path, expected_entries, 'species'))
     rerun_manifest_path = _write_manifest(
         output_dir,
-        'rerun_finalize_species.txt',
+        _RERUN_FILENAMES['finalize'],
         _collect_rerun_manifest_targets(issues, 'species', include_global=True),
         'finalize rerun targets',
     )
     row = _build_sanity_summary_row('finalize', 'species', checked_species, issues, root_path, '', rerun_manifest_path)
     return row, issues
+
+
+def _preflight_sanity_outputs(output_dir, metadata_path, requested_checks):
+    """Check existing destinations before any runner can replace a file."""
+    try:
+        metadata_stat = os.stat(metadata_path)
+    except FileNotFoundError:
+        metadata_stat = None
+
+    def check_destination(filename):
+        path = os.path.join(output_dir, filename)
+        try:
+            current = os.lstat(path)
+        except FileNotFoundError:
+            return
+        if stat.S_ISLNK(current.st_mode):
+            raise ValueError(f'Refusing symbolic-link sanity output path: {path}')
+        if not stat.S_ISREG(current.st_mode):
+            raise IsADirectoryError(f'Sanity output path is not a regular file: {path}')
+        if metadata_stat is not None and os.path.samestat(current, metadata_stat):
+            raise ValueError(f'Sanity output conflicts with metadata: {path}')
+
+    for filename in (_SUMMARY_FILENAME, _ISSUES_FILENAME, _RUNTIME_LOG_FILENAME):
+        check_destination(filename)
+    for name in requested_checks:
+        if name in _MISSING_FILENAMES:
+            check_destination(_MISSING_FILENAMES[name])
+        check_destination(_RERUN_FILENAMES[name])
+
+    # The report is also an input. Never follow an output link to decide whether to compare.
+    check_destination(_REPORT_FILENAME)
+    previous_payload = _load_previous_sanity_report(output_dir)
+    if previous_payload is not None:
+        check_destination(_COMPARISON_FILENAME)
+    return previous_payload
 
 
 def sanity_main(args):
@@ -2000,7 +2055,7 @@ def sanity_main(args):
     uni_species, sra_ids = parse_metadata(args, metadata)
     _build_sanity_species_token_map(metadata, uni_species)
     requested_checks = _resolve_requested_sanity_checks(args)
-    previous_payload = _load_previous_sanity_report(output_dir) if os.path.isdir(output_dir) else None
+    previous_payload = _preflight_sanity_outputs(output_dir, metadata_path, requested_checks)
     os.makedirs(output_dir, exist_ok=True)
     runner_by_check = {
         'getfastq': run_sanity_check_getfastq,
