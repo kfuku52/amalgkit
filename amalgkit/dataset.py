@@ -268,37 +268,43 @@ def write_workspace_template(out_dir, filename, text, label, overwrite=False):
     return outpath
 
 
+def _dataset_destination(dest_dir, filename):
+    dst = safe_join_component(dest_dir, filename, label='dataset filename')
+    if os.path.lexists(dst):
+        if os.path.islink(dst):
+            raise ValueError('Refusing to use symbolic-link dataset destination: {}'.format(dst))
+        if not os.path.isfile(dst):
+            raise NotADirectoryError(
+                'Destination path exists but is not a file: {}'.format(dst)
+            )
+    return dst
+
+
 def copy_dataset_files(dataset, dataset_src, extracted_dirs, out_dir, overwrite=False, skip_file_types=None):
     out_dir = resolve_dataset_output_root(out_dir)
     skip_file_types = set(skip_file_types or [])
+    copies = []
     for file_type, files in dataset['files'].items():
         if file_type in skip_file_types:
             continue
-        dest_dir = extracted_dirs.get(file_type)
+        dest_dir = out_dir if file_type in ROOT_LEVEL_DATASET_FILE_TYPES else extracted_dirs.get(file_type)
         if dest_dir is None:
-            if file_type not in ROOT_LEVEL_DATASET_FILE_TYPES:
-                continue
+            continue
         for filename in files:
             filename = validate_safe_path_component(filename, label='dataset filename')
-            src = safe_join_component(dataset_src, filename, label='dataset filename')
-            if file_type in ROOT_LEVEL_DATASET_FILE_TYPES:
-                dst = safe_join_component(out_dir, filename, label='dataset filename')
-                dest_label = out_dir
-            else:
-                dst = safe_join_component(dest_dir, filename, label='dataset filename')
-                dest_label = dest_dir
-            if os.path.lexists(dst) and os.path.islink(dst):
-                raise ValueError('Refusing to use symbolic-link dataset destination: {}'.format(dst))
-            if os.path.lexists(dst) and (not os.path.isfile(dst)):
-                raise NotADirectoryError(
-                    'Destination path exists but is not a file: {}'.format(dst)
-                )
-            if os.path.lexists(dst) and not overwrite:
-                print(f'  Skipping (exists): {dst}')
-                continue
-            with atomic_output_path(dst, suffix=os.path.splitext(dst)[1]) as tmp_path:
-                shutil.copy2(src, tmp_path)
-            print(f'  Copied: {filename} -> {dest_label}/')
+            _dataset_destination(dest_dir, filename)
+            copies.append((dest_dir, filename))
+
+    # Recheck each destination in case it changed after preflight.
+    for dest_dir, filename in copies:
+        src = safe_join_component(dataset_src, filename, label='dataset filename')
+        dst = _dataset_destination(dest_dir, filename)
+        if os.path.lexists(dst) and not overwrite:
+            print(f'  Skipping (exists): {dst}')
+            continue
+        with atomic_output_path(dst, suffix=os.path.splitext(dst)[1]) as tmp_path:
+            shutil.copy2(src, tmp_path)
+        print(f'  Copied: {filename} -> {dest_dir}/')
 
 
 def _copy_rule_set_to_output(rule_set_name, path_rules):

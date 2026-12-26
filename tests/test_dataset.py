@@ -128,6 +128,45 @@ class TestDatasetExtract:
         with pytest.raises(NotADirectoryError, match='not a file'):
             extract_dataset(name='toy', out_dir=str(out_dir), overwrite=False)
 
+    @pytest.mark.parametrize('overwrite', [False, True])
+    @pytest.mark.parametrize('obstruction', ['directory', 'symlink'])
+    def test_extract_dataset_rejects_late_destination_before_copying(self, tmp_path, monkeypatch, overwrite, obstruction):
+        _prepare_fake_dataset(tmp_path, monkeypatch)
+        out_dir = tmp_path / 'out'
+        fasta = out_dir / 'fasta' / 'toy.fa.gz'
+        busco = out_dir / 'busco' / 'toy_busco.tsv'
+        fasta.parent.mkdir(parents=True)
+        if overwrite:
+            fasta.write_text('OLD')
+        if obstruction == 'directory':
+            busco.mkdir(parents=True)
+            error = pytest.raises(NotADirectoryError, match='not a file')
+        else:
+            (out_dir / 'select_rules.tsv').symlink_to(tmp_path / 'missing')
+            error = pytest.raises(ValueError, match='symbolic-link dataset')
+
+        with error:
+            extract_dataset(name='toy', out_dir=str(out_dir), overwrite=overwrite)
+
+        if overwrite:
+            assert fasta.read_text() == 'OLD'
+        else:
+            assert not fasta.exists()
+        assert not busco.is_file()
+
+    def test_extract_dataset_ignores_skipped_destination(self, tmp_path, monkeypatch):
+        _prepare_fake_dataset(tmp_path, monkeypatch)
+        out_dir = tmp_path / 'out'
+        rules = out_dir / 'select_rules.tsv'
+        rules.mkdir(parents=True)
+
+        paths = extract_dataset(name='toy', out_dir=str(out_dir), skip_file_types={'rules'})
+
+        assert 'select_rules_tsv' not in paths
+        assert rules.is_dir()
+        assert (out_dir / 'fasta' / 'toy.fa.gz').read_text() == 'FA'
+        assert (out_dir / 'busco' / 'toy_busco.tsv').read_text() == 'BUSCO'
+
     def test_extract_dataset_raises_when_source_file_missing(self, tmp_path, monkeypatch):
         _prepare_fake_dataset(tmp_path, monkeypatch)
         dataset_module.DATASETS['toy']['files']['rules'].append('missing.tsv')
