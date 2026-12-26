@@ -2,6 +2,7 @@ import json
 import os
 import pathlib
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pandas
 import pytest
@@ -616,6 +617,103 @@ def planning_run(tmp_path, monkeypatch):
     log = tmp_path / 'sanity' / 'rerun_runtime.log'
     log.parent.mkdir()
     return args, log, dispatched
+
+
+@pytest.mark.parametrize('report, problem', [
+    pytest.param('[]', 'object', id='root-array'),
+    pytest.param('{"summary": {}}', 'summary', id='empty-summary-object'),
+    pytest.param('{"summary": [{}, null]}', 'summary[1]', id='bad-summary-row'),
+    pytest.param('{"summary": [{"check": false}]}', 'summary[0].check', id='summary-check'),
+    pytest.param('{"issues": null}', 'issues', id='null-issues'),
+    pytest.param('{"issues": ""}', 'issues', id='empty-issues-string'),
+    pytest.param('{"issues": [{}, "private-detail"]}', 'issues[1]', id='bad-issue-row'),
+    pytest.param('{"issues": [{"check": []}]}', 'issues[0].check', id='issue-check'),
+    pytest.param('{"issues": [{"severity": 1}]}', 'issues[0].severity', id='severity'),
+    pytest.param('{"issues": [{"target_type": {}}]}', 'issues[0].target_type', id='target-type'),
+    pytest.param('{"out_dir": null}', 'out_dir', id='null-workspace'),
+    pytest.param('{"metadata_path": ["private-detail"]}', 'metadata_path', id='metadata-array'),
+    pytest.param('{"issues": [{"check": "other", "target_id": 1}]}', 'issues[0].target_id', id='unselected-id'),
+    pytest.param(
+        '{"issues": [{"check": "quant", "severity": "error", "target_type": "run", "target_id": null}]}',
+        'issues[0].target_id', id='null-matches-literal-None',
+    ),
+    pytest.param('{"issues": [], "issues": []}', "duplicate key 'issues'", id='duplicate-collection'),
+    pytest.param(
+        r'{"issues": [{"check": "quant", "severity": "error", "target_type": "run", '
+        r'"target_id": "private-detail", "target_\u0069d": "None"}]}',
+        "duplicate key 'target_id'", id='conflicting-targets',
+    ),
+    pytest.param('{"extra": [{"x": 1, "x": 2}]}', "duplicate key 'x'", id='duplicate-extra-key'),
+    pytest.param('{"extra": NaN}', 'NaN', id='invalid-constant'),
+    pytest.param('{"note": "private-detail",\n"issues": [}', 'line 2 column', id='invalid-json'),
+    pytest.param(b'{"note": "\xff"}', 'UTF-8', id='invalid-encoding'),
+])
+def test_invalid_sanity_report_stops_before_metadata_and_planning(
+    tmp_path, planning_run, monkeypatch, report, problem,
+):
+    import amalgkit.rerun as rerun
+
+    args, log, dispatched = planning_run
+    args.dry_run = False
+    args.check = 'quant'
+    args.metadata = str(tmp_path / 'metadata.tsv')
+    pathlib.Path(args.metadata).write_text('run\tscientific_name\nNone\tSpecies A\n')
+    pathlib.Path(args.report).write_bytes(report if isinstance(report, bytes) else report.encode())
+    manifest = pathlib.Path(args.manifest)
+    manifest.write_bytes(b'previous plan')
+    log.write_bytes(b'previous log')
+    load = Mock(wraps=rerun._load_metadata_from_path)
+    plan = Mock(wraps=rerun._build_rerun_plan)
+    monkeypatch.setattr(rerun, '_load_metadata_from_path', load)
+    monkeypatch.setattr(rerun, '_build_rerun_plan', plan)
+
+    with pytest.raises(ValueError) as error:
+        rerun_main(args)
+
+    message = str(error.value)
+    assert args.report in message
+    assert problem.lower() in message.lower()
+    assert 'private-detail' not in message
+    load.assert_not_called()
+    plan.assert_not_called()
+    assert manifest.read_bytes() == b'previous plan'
+    assert log.read_bytes() == b'previous log'
+    assert dispatched == []
+
+
+def test_legacy_sanity_report_preserves_lexical_targets_and_optional_fields(tmp_path, planning_run):
+    args, _, dispatched = planning_run
+    args.metadata = str(tmp_path / 'metadata.tsv')
+    pathlib.Path(args.metadata).write_text('run\tscientific_name\nNA\tSpecies A\n0001\tSpecies A\nNone\tSpecies A\n')
+    issue = {'check': ' QuAnt ', 'severity': ' ERROR ', 'target_type': ' Run ', 'extra': [1, None]}
+    pathlib.Path(args.report).write_text(json.dumps({
+        'summary': [{}, {'check': 'future'}, {'check': ' QUANT '}, {'check': 'quant'}],
+        'issues': [
+            {}, issue, {'check': 'future'}, {'check': 'quant', 'target_id': 'NA'},
+            *(dict(issue, target_id=run) for run in (' ', ' None ', '0001', 'NA', '0001')),
+        ],
+        'extra': {'details': True},
+    }))
+
+    rerun_main(args)
+
+    manifest = json.loads(pathlib.Path(args.manifest).read_text())
+    assert manifest['requested_checks'] == ['quant']
+    assert dispatched == [(['None', '0001', 'NA'], True)]
+
+
+@pytest.mark.parametrize('report', [{}, {'summary': [], 'issues': []}, {'summary': [{'check': 'future'}]}])
+def test_empty_sanity_report_plans_no_work(tmp_path, planning_run, report):
+    args, _, dispatched = planning_run
+    args.metadata = str(tmp_path / 'metadata.tsv')
+    pathlib.Path(args.report).write_text(json.dumps(report))
+
+    rerun_main(args)
+
+    manifest = json.loads(pathlib.Path(args.manifest).read_text())
+    assert manifest['requested_checks'] == ['getfastq', 'index', 'quant', 'merge', 'busco', 'finalize']
+    assert not any(item['will_execute'] for item in manifest['checks'])
+    assert dispatched == []
 
 
 @pytest.mark.parametrize('check', ['all,merg', 'merg,ALL'])

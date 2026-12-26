@@ -22,6 +22,11 @@ Run `sanity` first:
 amalgkit sanity --out_dir ./ --all
 ```
 
+If `rerun` reports an invalid sanity report, it stops before loading metadata,
+writing the manifest or runtime log, or running any checks. Regenerate the
+report with the original `amalgkit sanity` options, then preview the targets
+with `--dry_run yes --manifest none`.
+
 `--dry_run yes` prints the targets without running the selected commands.
 By default, it still writes `rerun_manifest.json` and `rerun_runtime.log`.
 Add `--manifest none` to preview the targets without writing either file.

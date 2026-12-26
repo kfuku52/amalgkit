@@ -2,6 +2,7 @@ import json
 import fcntl
 import hashlib
 import os
+import reprlib
 import shlex
 import shutil
 import stat
@@ -101,9 +102,51 @@ def _parse_csv_option(value):
     ]
 
 
-def _read_json(path):
-    with open(path, 'r', encoding='utf-8') as handle:
-        return json.load(handle)
+def _report_object_from_pairs(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f'Duplicate key {reprlib.repr(key)}')
+        obj[key] = value
+    return obj
+
+
+def _reject_report_constant(value):
+    raise ValueError(f'Invalid JSON constant {value}')
+
+
+def _validate_sanity_report(report):
+    """Check only the fields rerun reads, allowing older reports to omit them."""
+    if not isinstance(report, dict):
+        raise ValueError('Expected a JSON object at the top level')
+    for field in ('out_dir', 'metadata_path'):
+        if field in report and not isinstance(report[field], str):
+            raise ValueError(f'{field} must be a string')
+    for collection, fields in (
+        ('summary', ('check',)),
+        ('issues', ('check', 'severity', 'target_type', 'target_id')),
+    ):
+        rows = report.get(collection, [])
+        if not isinstance(rows, list):
+            raise ValueError(f'{collection} must be an array')
+        for index, row in enumerate(rows):
+            if not isinstance(row, dict):
+                raise ValueError(f'{collection}[{index}] must be an object')
+            for field in fields:
+                if field in row and not isinstance(row[field], str):
+                    raise ValueError(f'{collection}[{index}].{field} must be a string')
+
+
+def _read_sanity_report(path):
+    try:
+        with open(path, encoding='utf-8') as handle:
+            report = json.load(
+                handle, object_pairs_hook=_report_object_from_pairs, parse_constant=_reject_report_constant,
+            )
+        _validate_sanity_report(report)
+    except (ValueError, RecursionError) as exc:
+        raise ValueError(f'Invalid sanity report {path}: {exc}') from exc
+    return report
 
 
 def _write_json(path, payload):
@@ -131,7 +174,7 @@ def _resolve_execution_out_dir(args, report_payload):
             'Refusing symbolic-link rerun output root: {}'.format(requested_absolute)
         )
     requested = os.path.realpath(requested_absolute)
-    report_out_dir = str(report_payload.get('out_dir', '')).strip()
+    report_out_dir = report_payload.get('out_dir', '').strip()
     if report_out_dir == '':
         return requested
     report_out_absolute = os.path.abspath(report_out_dir)
@@ -150,7 +193,7 @@ def _resolve_execution_out_dir(args, report_payload):
 def _resolve_metadata_path(args, report_payload, out_dir):
     requested = str(getattr(args, 'metadata', 'report')).strip()
     if requested == 'report':
-        report_metadata = str(report_payload.get('metadata_path', '')).strip()
+        report_metadata = report_payload.get('metadata_path', '').strip()
         if report_metadata == '':
             raise ValueError('Sanity report did not include metadata_path. Specify --metadata explicitly.')
         return os.path.realpath(report_metadata)
@@ -234,7 +277,7 @@ def _resolve_requested_checks(args, report_payload):
     summary = report_payload.get('summary', [])
     summary_checks = []
     for row in summary:
-        check_name = str(row.get('check', '')).strip().lower()
+        check_name = row.get('check', '').strip().lower()
         if check_name in RERUN_CHECK_NAMES:
             summary_checks.append(check_name)
     if summary_checks:
@@ -246,11 +289,11 @@ def _iter_matching_issues(report_payload, check_name, target_type, include_warni
     """Select report issues lazily so global checks can stop at the first match."""
     severities = {'error', 'warning'} if include_warnings else {'error'}
     for issue in report_payload.get('issues', []):
-        if str(issue.get('check', '')).strip().lower() != check_name:
+        if issue.get('check', '').strip().lower() != check_name:
             continue
-        if str(issue.get('severity', '')).strip().lower() not in severities:
+        if issue.get('severity', '').strip().lower() not in severities:
             continue
-        if str(issue.get('target_type', '')).strip().lower() != target_type:
+        if issue.get('target_type', '').strip().lower() != target_type:
             continue
         yield issue
 
@@ -259,7 +302,7 @@ def _collect_issue_targets(report_payload, check_name, target_type, include_warn
     targets = []
     seen = set()
     for issue in _iter_matching_issues(report_payload, check_name, target_type, include_warnings):
-        target_id = str(issue.get('target_id', '')).strip()
+        target_id = issue.get('target_id', '').strip()
         if (target_id == '') or (target_id in seen):
             continue
         seen.add(target_id)
@@ -1362,7 +1405,7 @@ def rerun_finalize_check(args, metadata, target_species, force_all_species=False
 
 def rerun_main(args):
     report_path = _resolve_report_path(args)
-    report_payload = _read_json(report_path)
+    report_payload = _read_sanity_report(report_path)
     out_dir = _resolve_execution_out_dir(args, report_payload)
     metadata_path = _resolve_metadata_path(args, report_payload, out_dir)
     runtime_args = clone_namespace(
