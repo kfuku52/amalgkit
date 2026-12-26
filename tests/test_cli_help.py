@@ -53,9 +53,46 @@ def test_help_rejects_legacy_csca_command():
     assert 'invalid choice' in merged
 
 
+def test_unknown_command_reports_public_choices():
+    out = run_cli('unknown')
+    assert out.returncode == 2
+    assert 'invalid choice' in out.stderr
+    assert 'quant' in out.stderr
+    assert '_amalgkit_command' not in out.stderr
+
+
 def test_dataset_list_skips_runtime_banner():
     out = run_cli('dataset', '--list')
     assert out.returncode == 0
     assert 'available datasets:' in out.stdout.lower()
     assert 'amalgkit dependency' not in out.stdout.lower()
     assert 'amalgkit tool' not in out.stdout.lower()
+
+
+def test_global_logging_preserves_command_banner(tmp_path):
+    # Stop at output path validation, before any analysis or external tool runs.
+    invalid_dir = tmp_path / 'file'
+    invalid_dir.touch()
+    out = run_cli('--log_level', 'WARNING', 'quant', '--out_dir', str(invalid_dir))
+
+    assert out.returncode == 1
+    assert 'Output path exists but is not a directory' in out.stderr
+    assert 'AMALGKIT dependency numpy:' in out.stdout
+    assert 'AMALGKIT tool kallisto:' in out.stdout
+    assert 'AMALGKIT tool fastp:' not in out.stdout
+
+
+@pytest.mark.parametrize('debug', [False, True])
+def test_log_file_directory_fails_before_dispatch(tmp_path, debug):
+    options = ['--debug'] if debug else []
+    out = run_cli(*options, '--log_file', str(tmp_path), 'dataset', '--list')
+
+    assert out.returncode == 1
+    assert out.stdout == ''
+    assert str(tmp_path.resolve()) in out.stderr
+    if debug:
+        assert 'Traceback (most recent call last)' in out.stderr
+        assert 'IsADirectoryError' in out.stderr
+    else:
+        assert 'Traceback' not in out.stderr
+        assert out.stderr.startswith('ERROR: ')

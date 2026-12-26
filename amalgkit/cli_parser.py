@@ -97,7 +97,9 @@ def build_parser(command_handlers, command_names, version, prog=None):
         metavar='PATH',
         help='Optional JSONL log file. This global option must precede the command name.',
     )
-    subparsers = parser.add_subparsers()
+    help_topics = command_names + ['help']
+    # Keep the command choices in usage errors instead of exposing the private dest.
+    subparsers = parser.add_subparsers(dest='_amalgkit_command', metavar='{' + ','.join(help_topics) + '}')
 
     pp_quant_reference = argparse.ArgumentParser(add_help=False)
     pp_quant_reference.add_argument('--index_dir', metavar='PATH', default=None, type=str, required=False, action='store',
@@ -900,7 +902,7 @@ def build_parser(command_handlers, command_names, version, prog=None):
         'topic',
         nargs='?',
         default=None,
-        choices=command_names + ['help'],
+        choices=help_topics,
         help='Optional command name to show detailed help for.',
     )
     parser_help.set_defaults(handler=build_help_command_handler(parser))

@@ -68,13 +68,14 @@ def main(argv=None):
     if argv is None:
         argv = sys.argv
     args = parser.parse_args(argv[1:])
-    configure_logging(
-        level=getattr(args, 'log_level', None),
-        log_file=getattr(args, 'log_file', None),
-    )
-    logger = get_logger('main')
-    active_command = resolve_active_command(argv)
+    active_command = resolve_active_command(argv, args)
+    logger = None
     try:
+        configure_logging(
+            level=getattr(args, 'log_level', None),
+            log_file=getattr(args, 'log_file', None),
+        )
+        logger = get_logger('main')
         if should_print_runtime_banner(active_command):
             print_runtime_banner(argv, args=args)
         if hasattr(args, 'handler'):
@@ -90,18 +91,20 @@ def main(argv=None):
                 print(redact_url_for_logging(exc.message))
         return exc.exit_code
     except KeyboardInterrupt as exc:
-        logger.warning('command_interrupted', extra={'event': 'command_interrupted', 'command': active_command})
+        if logger is not None:
+            logger.warning('command_interrupted', extra={'event': 'command_interrupted', 'command': active_command})
         sys.stderr.write('Interrupted.\n')
         for note in getattr(exc, '__notes__', ()):
             sys.stderr.write(redact_url_for_logging(note) + '\n')
         return 130
     except Exception as exc:
-        if not getattr(args, '_amalgkit_failure_logged', False):
+        if logger is not None and not getattr(args, '_amalgkit_failure_logged', False):
             logger.exception('command_failed', extra={'event': 'command_failed', 'command': active_command})
         if getattr(args, 'debug', False):
             sys.stderr.write(redact_url_for_logging(traceback.format_exc()))
             return 1
-        sys.stderr.write('ERROR: {}\n'.format(redact_url_for_logging(exc)))
+        context = 'Cannot configure logging: ' if logger is None else ''
+        sys.stderr.write('ERROR: {}{}\n'.format(context, redact_url_for_logging(exc)))
         for note in getattr(exc, '__notes__', ()):
             sys.stderr.write(redact_url_for_logging(note) + '\n')
         return 1

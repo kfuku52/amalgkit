@@ -198,7 +198,7 @@ def print_runtime_banner(argv, args=None):
                 resolve_dependency_version(package_name, module_name),
             )
         )
-    active_command = resolve_active_command(argv)
+    active_command = resolve_active_command(argv, args)
     relevant_labels = COMMAND_EXTERNAL_TOOL_LABELS.get(active_command, set())
     for label, executable_name, _version_commands in EXTERNAL_TOOL_SPECS:
         if label not in relevant_labels:
@@ -212,11 +212,17 @@ def print_runtime_banner(argv, args=None):
         )
 
 
-def resolve_active_command(argv):
-    for arg in argv[1:]:
-        if arg.startswith('-'):
-            continue
-        return arg
+def resolve_active_command(argv, args=None):
+    if hasattr(args, '_amalgkit_command'):
+        return args._amalgkit_command or ''
+
+    # Callers without a parsed namespace can also supply separate option values.
+    tokens = iter(argv[1:])
+    for arg in tokens:
+        if arg in ('--log_level', '--log_file'):
+            next(tokens, None)
+        elif not arg.startswith('-'):
+            return arg
     return ''
 
 

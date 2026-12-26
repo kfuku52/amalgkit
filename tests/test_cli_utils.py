@@ -5,6 +5,16 @@ from unittest.mock import Mock
 import amalgkit.cli_utils as cli_utils
 
 
+@pytest.mark.parametrize('arguments, expected', [
+    (['--log_file', 'quant', 'dataset', '--list'], 'dataset'),
+    (['--debug', '--log_level', 'INFO', '--log_file', 'help', 'quant'], 'quant'),
+    (['--log_file=quant', '--log_level=INFO', 'help', 'quant'], 'help'),
+    (['--log_file', 'quant'], ''),
+])
+def test_resolve_active_command_skips_global_option_values(arguments, expected):
+    assert cli_utils.resolve_active_command(['amalgkit', *arguments]) == expected
+
+
 def test_resolve_external_tool_status_ignores_usage_and_extracts_busco_version(monkeypatch):
     monkeypatch.setattr(cli_utils.shutil, 'which', lambda _exe: '/opt/conda/bin/busco')
 
