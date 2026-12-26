@@ -117,6 +117,16 @@ class TestMergeFastpStatsIntoMetadata:
         merge_fastp_stats_into_metadata(metadata, str(tmp_path), max_workers=1)
         assert pandas.to_numeric(metadata.df['bp_dumped']).tolist() == [12, 7]
 
+    def test_skips_stats_with_duplicate_run_header(self, tmp_path):
+        metadata = Metadata.from_DataFrame(pandas.DataFrame({'run': ['R1'], 'bp_dumped': [8]}))
+        directory = tmp_path / 'getfastq' / 'R1'
+        directory.mkdir(parents=True)
+        (directory / 'getfastq_stats.tsv').write_text('run\trun\tbp_dumped\nR1\tR2\t12\n')
+
+        with pytest.warns(UserWarning, match='Skipping .*duplicate.*run'):
+            merge_fastp_stats_into_metadata(metadata, str(tmp_path), max_workers=1)
+        assert metadata.df.loc[0, 'bp_dumped'] == 8
+
     def test_only_imports_stats_for_the_requested_lexical_run(self, tmp_path):
         metadata = Metadata.from_DataFrame(pandas.DataFrame({'run': ['0001', 'NA']}))
         for run in metadata.df['run']:

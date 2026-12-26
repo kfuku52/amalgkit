@@ -1,3 +1,4 @@
+import bz2
 import gzip
 import json
 import os
@@ -255,6 +256,50 @@ def test_identifier_reader_preserves_na_ids_without_changing_numeric_na(tmp_path
     frame = read_identifier_tsv(path, index_col=0)
     assert frame.index.tolist() == ['0001', 'NA']
     assert pandas.isna(frame.loc['NA', 'R1'])
+
+
+@pytest.mark.parametrize('name', ['run', 'run.1', 'NA'])
+def test_identifier_reader_rejects_duplicate_requested_names(tmp_path, name):
+    path = tmp_path / 'runs.tsv.gz'
+    path.write_bytes(gzip.compress(f'key\t{name}\t"{name}"\n0001\tA\tB\n'.encode()))
+
+    with pytest.raises(ValueError, match='duplicate') as exc:
+        read_identifier_tsv(path, identifier_columns=(0, name), header=0)
+    assert str(path) in str(exc.value) and name in str(exc.value)
+
+    assert read_identifier_tsv(path)['key'].tolist() == ['0001']
+
+
+def test_identifier_reader_accepts_literal_dotted_name_and_unrelated_duplicates(tmp_path):
+    path = tmp_path / 'runs.tsv'
+    path.write_text('run\trun.1\tnote\tnote\n0001\tNA\ta\tb\n0001\t0002\tc\td\n', encoding='utf-8')
+
+    frame = read_identifier_tsv(path, identifier_columns=('run', 'run.1', 'optional'), low_memory=False)
+
+    assert frame['run'].tolist() == ['0001', '0001']
+    assert frame['run.1'].tolist() == ['NA', '0002']
+
+
+@pytest.mark.parametrize('suffix', ['', '.bz2'])
+def test_identifier_reader_uses_checked_file_if_path_is_replaced(tmp_path, monkeypatch, suffix):
+    path = tmp_path / f'runs{suffix}'
+    replacement = tmp_path / 'replacement'
+    for target, data in [(path, b'run\tcount\n0001\t2\n'), (replacement, b'run\trun\nA\tB\n')]:
+        target.write_bytes(bz2.compress(data) if suffix else data)
+
+    read_csv = pandas.read_csv
+
+    def replace_after_probe(*args, **kwargs):
+        frame = read_csv(*args, **kwargs)
+        if kwargs.get('nrows') is not None:
+            replacement.replace(path)
+        return frame
+
+    monkeypatch.setattr(pandas, 'read_csv', replace_after_probe)
+    frame = read_identifier_tsv(path, identifier_columns=('run',))
+
+    assert not replacement.exists()
+    assert frame['run'].tolist() == ['0001']
 
 
 @pytest.mark.parametrize('first,second', [('0', '1'), ('left', 'right')])

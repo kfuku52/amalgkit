@@ -20,11 +20,41 @@ def _read_tsv(path: str | os.PathLike[str], **kwargs: Any) -> pandas.DataFrame:
     ):
         return pandas.read_csv(path, sep="\t", **kwargs)
 
-    def read_checked(**overrides: Any) -> pandas.DataFrame:
-        frame = pandas.read_csv(path, sep="\t", **(kwargs | overrides))
+    def read_checked(source: Any = path, **overrides: Any) -> pandas.DataFrame:
+        frame = pandas.read_csv(source, sep="\t", **(kwargs | overrides))
         if not frame.empty and not isinstance(frame.index, pandas.RangeIndex):
             raise ValueError(f"TSV file {path} contains more fields than its header.")
         return frame
+
+    # Only the standard identifier reader supplies named converters in this
+    # mode. Custom parser options retain their original probe below.
+    named = [key for key in (kwargs.get("converters") or {}) if isinstance(key, str)]
+    if (
+        named
+        and isinstance(path, (str, os.PathLike))
+        and "://" not in os.fspath(path)
+        and kwargs.keys() <= {"converters", "header", "low_memory", "compression", "encoding"}
+    ):
+        # Infer compression from the path, then parse the same file we checked
+        # even if the path is replaced between reads.
+        filename = os.path.expanduser(os.fspath(path))
+        if kwargs.get("compression", "infer") == "infer":
+            kwargs["compression"] = pandas.io.common.infer_compression(filename, "infer")
+        with open(filename, "rb") as source:
+            # Read the header as data before pandas renames duplicates. Include
+            # the first data row so surplus integers cannot hide in a RangeIndex.
+            try:
+                probe = read_checked(source, header=None, nrows=2, dtype=str, converters=None, na_filter=False)
+            except pandas.errors.ParserError as exc:
+                raise pandas.errors.ParserError(
+                    f"TSV file {path} has malformed quoting or more fields than its header. {exc}"
+                ) from exc
+            header = probe.iloc[0].tolist()
+            duplicates = [name for name in named if header.count(name) > 1]
+            if duplicates:
+                raise ValueError(f"TSV file {path} contains duplicate identifier columns: {', '.join(duplicates)}.")
+            source.seek(0)
+            return read_checked(source)
 
     # Consecutive surplus integers can form a RangeIndex. The C parser keeps
     # them lexical with dtype=str or a converter at position zero. Otherwise
@@ -52,7 +82,8 @@ def read_identifier_tsv(
 
     Set the index *after* parsing: pandas otherwise applies its missing-value
     inference to index columns even when a converter was supplied. Numeric
-    columns retain the usual numeric/NA parsing policy.
+    columns retain the usual numeric/NA parsing policy. Standard full reads
+    of local tables reject duplicate headers for requested identifier names.
     """
     frame = _read_tsv(path, converters=dict.fromkeys(identifier_columns, str), **kwargs)
     if index_col is not None:
