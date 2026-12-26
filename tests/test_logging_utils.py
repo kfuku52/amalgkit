@@ -13,16 +13,23 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture
-def isolated_logger():
+def isolated_logger(caplog):
     logger = get_logger()
-    handlers = logger.handlers.copy()
+
+    def installed_handlers():
+        # Pytest manages its own capture handlers per phase for non-propagating loggers.
+        return [h for h in logger.handlers if not isinstance(h, type(caplog.handler))]
+
+    handlers = installed_handlers()
     level, propagate = logger.level, logger.propagate
     for handler in handlers:
         logger.removeHandler(handler)
+    logger.setLevel(logging.NOTSET)
+    logger.propagate = True
     try:
         yield logger
     finally:
-        for handler in logger.handlers.copy():
+        for handler in installed_handlers():
             logger.removeHandler(handler)
             handler.close()
         for handler in handlers:
