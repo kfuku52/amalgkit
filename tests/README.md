@@ -46,7 +46,9 @@ The offline wheel check runs outside the checkout. It checks that the `base`,
 venv's `amalgkit dataset --name init` in a temporary workspace. It verifies
 the TSV templates, workspace guide and default `base` rules, then repeats
 `init` to confirm it preserves edits to `species.tsv` and `select_rules.tsv`
-by default. The module CLI also extracts the bundled yeast FASTA and runs
+by default. The console must exit 1 with a logging error and preserve the edited
+rules byte for byte when `--log_file` points to the inferred `select_rules.tsv`
+for `select`. The module CLI also extracts the bundled yeast FASTA and runs
 selection on synthetic metadata.
 
 A small, network-free workflow smoke test already exists:

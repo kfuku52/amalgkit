@@ -19,12 +19,14 @@ console = prefix / ('Scripts/amalgkit.exe' if sys.platform == 'win32' else 'bin/
 if sys.prefix == sys.base_prefix or not console.resolve().is_relative_to(prefix):
     raise RuntimeError(f'Expected a console script inside the wheel venv: {console}')
 
+# The console launcher does not inherit the parent interpreter's -I.
+console_env = dict(os.environ, PYTHONPATH='', PYTHONHOME='', PYTHONNOUSERSITE='1')
+
 
 def run_init(workspace):
-    # The console launcher does not inherit the parent interpreter's -I.
     subprocess.run(  # noqa: S603 - fixed command from the wheel venv
         [console, 'dataset', '--name', 'init', '--out_dir', workspace], cwd=workspace.parent, check=True,
-        env=dict(os.environ, PYTHONPATH='', PYTHONHOME='', PYTHONNOUSERSITE='1'),
+        env=console_env,
     )
 
 
@@ -50,12 +52,23 @@ with tempfile.TemporaryDirectory(prefix='amalgkit-wheel-data-') as scratch:
     if default_rules.read_bytes() != presets['base']:
         raise RuntimeError('Initialized select_rules.tsv differs from the bundled base preset')
 
+    local_edit = b'local edit\n'
     for path in (species, default_rules):
-        path.write_bytes(b'local edit\n')
+        path.write_bytes(local_edit)
     run_init(workspace)
     for path in (species, default_rules):
-        if path.read_bytes() != b'local edit\n':
+        if path.read_bytes() != local_edit:
             raise RuntimeError(f'Repeated init overwrote {path.name}')
+
+    conflict = subprocess.run(  # noqa: S603 - fixed command from the wheel venv
+        [console, '--log_file', default_rules, 'select', '--out_dir', workspace],
+        cwd=scratch, env=console_env, capture_output=True, text=True, check=False,
+    )
+    diagnostic = 'ERROR: Cannot configure logging: --log_file must be different from --select_rules_tsv.'
+    if conflict.returncode != 1 or conflict.stdout or not conflict.stderr.startswith(diagnostic):
+        raise RuntimeError(f'Expected a logging conflict with inferred select rules: {conflict}')
+    if default_rules.read_bytes() != local_edit:
+        raise RuntimeError('Logging conflict modified select_rules.tsv')
 
     for args in (['--version'], ['dataset', '--list'], ['dataset', '--name', 'yeast', '--out_dir', scratch]):
         subprocess.run(  # noqa: S603 - fixed CLI commands in an isolated environment
