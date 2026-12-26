@@ -67,6 +67,17 @@ def compare_pages(wiki_dir, pages):
     return differences
 
 
+def require_clean_checkout(directory, page_paths):
+    if git(directory, 'status', '--porcelain', '--untracked-files=all'):
+        raise ValueError(f'Review changes in {directory} with git status --untracked-files=all before applying.')
+    # Ignore rules can also match tracked pages or names that do not yet exist.
+    ignored = git(
+        directory, '--literal-pathspecs', 'ls-files', '--others', '--ignored', '--exclude-standard', '--', *page_paths,
+    )
+    if ignored:
+        raise ValueError(f'Preserve and review ignored Wiki files in {directory} before applying:\n{ignored}')
+
+
 def synchronize(wiki_dir, *, source=ROOT, apply=False, expected_head=None):
     if wiki_dir.is_symlink() or not wiki_dir.is_dir():
         raise ValueError('Wiki checkout must be an existing directory, not a symbolic link.')
@@ -78,8 +89,8 @@ def synchronize(wiki_dir, *, source=ROOT, apply=False, expected_head=None):
         raise ValueError('--apply requires --expect-head matching the full, reviewed Wiki commit.')
     if git(wiki_dir, 'remote', 'get-url', 'origin') not in WIKI_REMOTES:
         raise ValueError('Refusing to modify a checkout whose origin is not the AMALGKIT Wiki.')
-    if git(source, 'status', '--porcelain') or git(wiki_dir, 'status', '--porcelain'):
-        raise ValueError('Commit source changes first; preserve/review changes in a dirty Wiki checkout before applying.')
+    require_clean_checkout(source, (f'.wiki/{name}' for name in pages))
+    require_clean_checkout(wiki_dir, pages)
     if any(status == 'public-only' for status, _ in differences):
         raise ValueError('Public-only Wiki pages need explicit review; no files were changed or deleted.')
     for _, name in differences:

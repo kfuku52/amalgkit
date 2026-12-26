@@ -149,6 +149,63 @@ def test_wiki_check_is_read_only_and_apply_stamps_source(wiki_checkouts):
     assert tool['git'](source, 'rev-parse', 'HEAD') in footer
 
 
+def add_wiki_guide(git, source):
+    (source / '.wiki/Guide.md').write_text('# Reviewed guide\n')
+    git(source, 'add', '.wiki/Guide.md')
+    git(source, 'commit', '-qm', 'add guide')
+
+
+@pytest.mark.parametrize('checkout,relative,change', [
+    ('source', '.wiki/Local draft.md', 'missing'),
+    ('wiki', 'Guide.md', 'changed'),
+    ('wiki', '_Footer.md', 'changed'),
+])
+def test_wiki_apply_rejects_ignored_pages_before_writing(wiki_checkouts, checkout, relative, change):
+    tool, source, wiki, head = wiki_checkouts
+    git = tool['git']
+    add_wiki_guide(git, source)
+    directory = source if checkout == 'source' else wiki
+    (directory / '.git/info/exclude').write_text(f'/{relative}\n')
+    page = directory / relative
+    page.write_text('Local work\n')
+    assert git(directory, 'status', '--porcelain', '--untracked-files=all') == ''
+    before = {path.name: path.read_bytes() for path in wiki.glob('*.md')}
+    assert (change, page.name) in tool['synchronize'](wiki, source=source)
+    with pytest.raises(ValueError, match='[Ii]gnored') as error:
+        tool['synchronize'](wiki, source=source, apply=True, expected_head=head)
+    assert page.name in str(error.value)
+    assert page.read_text() == 'Local work\n'
+    assert {path.name: path.read_bytes() for path in wiki.glob('*.md')} == before
+
+
+@pytest.mark.parametrize('checkout', ['source', 'wiki'])
+def test_wiki_apply_checks_untracked_files_even_when_hidden(wiki_checkouts, checkout):
+    tool, source, wiki, head = wiki_checkouts
+    directory = source if checkout == 'source' else wiki
+    tool['git'](directory, 'config', 'status.showUntrackedFiles', 'no')
+    (directory / 'notes.txt').write_text('Unreviewed notes\n')
+    with pytest.raises(ValueError):
+        tool['synchronize'](wiki, source=source, apply=True, expected_head=head)
+    assert (wiki / 'Home.md').read_text() == '# Old documentation\n'
+    assert not (wiki / '_Footer.md').exists()
+
+
+def test_wiki_apply_allows_tracked_pages_new_pages_and_unrelated_ignored_files(wiki_checkouts):
+    tool, source, wiki, head = wiki_checkouts
+    add_wiki_guide(tool['git'], source)
+    for directory in (source, wiki):
+        (directory / '.git/info/exclude').write_text('Home.md\n*.tmp\nnotes/\n')
+        (directory / 'notes').mkdir()
+        (directory / 'notes/Draft.md').write_text('Personal notes\n')
+    (source / '.wiki/editor.tmp').write_text('Autosave\n')
+    (wiki / 'editor.tmp').write_text('Autosave\n')
+    tool['synchronize'](wiki, source=source, apply=True, expected_head=head)
+    assert not tool['synchronize'](wiki, source=source)
+    assert (wiki / 'Guide.md').read_text() == '# Reviewed guide\n'
+    assert (wiki / 'notes/Draft.md').read_text() == 'Personal notes\n'
+    assert (wiki / 'editor.tmp').read_text() == 'Autosave\n'
+
+
 @pytest.mark.parametrize('problem', ['wrong_head', 'dirty_source', 'dirty_wiki', 'public_only', 'wrong_remote', 'symlink'])
 def test_wiki_apply_preserves_unreviewed_content(wiki_checkouts, problem, tmp_path):
     tool, source, wiki, head = wiki_checkouts

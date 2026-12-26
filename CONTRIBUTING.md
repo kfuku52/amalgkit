@@ -158,9 +158,14 @@ git -C /tmp/amalgkit-wiki push origin master
 python .github/scripts/sync_wiki.py --wiki-dir /tmp/amalgkit-wiki
 ```
 
-The script refuses dirty checkouts, an unexpected origin/head, symbolic-link
-targets, and public-only pages; it never deletes pages, commits, or pushes.
-Review public-only pages manually rather than discarding them. Do not force
+`--apply` refuses dirty checkouts, an unexpected origin/head, symbolic-link
+targets, and public-only pages. It checks both checkouts for untracked files
+even when `git status` is configured to hide them. Before writing, it also
+stops if an ignored, untracked file is a source page (`.wiki/*.md`) or an
+existing Wiki target (including `_Footer.md`). Unrelated ignored files and
+tracked pages matching ignore rules are allowed. Preserve and review any
+reported files, including public-only pages, before retrying.
+The script never deletes pages, commits, or pushes. Do not force
 push if another editor updates the Wiki during publication. The generated
 `_Footer.md` identifies the source version and commit on every published page.
 Wiki publication uses the maintainer's existing Git permissions and is a
