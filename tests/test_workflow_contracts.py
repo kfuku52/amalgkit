@@ -213,6 +213,7 @@ def test_lexical_gene_ids_survive_merge_orthology_and_downstream_reads(tmp_path)
     ('target_id\tR\tR', '0001\t1\t2', 'duplicate column'),
     ('target_id\tR\t', '0001\t1\t2', 'empty column'),
     ('target_id\tR', '0001\t1\n 0001 \t2', 'duplicate target_id'),
+    ('target_id\tR', '0\t0001\t1\n1\tNA\t2', 'more fields than its header'),
 ])
 def test_count_consumers_reject_ambiguous_axes(tmp_path, header, rows, error):
     from amalgkit.output_contracts import read_count_matrix

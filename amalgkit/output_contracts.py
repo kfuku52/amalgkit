@@ -16,7 +16,7 @@ from amalgkit.fragment_length import PROVENANCE_KEY, validate_fragment_provenanc
 from amalgkit.quant_provenance import PROVENANCE_KEY as INPUT_PROVENANCE_KEY, validate_quant_provenance
 
 from amalgkit.identifier_validation import TargetIdTracker
-from amalgkit.table_io import read_identifier_tsv
+from amalgkit.table_io import read_identifier_tsv as read_identifier_tsv
 
 QUANT_ABUNDANCE_REQUIRED_COLUMNS = (
     "target_id",
@@ -90,6 +90,13 @@ def _selects_full_header(header: Sequence[str], columns: Sequence[str]) -> bool:
     return len(header) == len(columns) and set(header) == set(columns)
 
 
+def _target_table_converters(first_column: str) -> dict[int | str, type[str] | None]:
+    # Named converters take precedence over positions. Keep normal inference for
+    # the first declared column unless it is target_id. An implicit index then
+    # stays lexical even when consecutive integers would form a RangeIndex.
+    return {0: str, first_column: None, "target_id": str}
+
+
 def _reject_implicit_index(frame: pandas.DataFrame, context: str) -> None:
     if not isinstance(frame.index, pandas.RangeIndex):
         raise ValueError(f"{context} contains more fields than its header.")
@@ -110,9 +117,10 @@ def read_quant_abundance(
         _check_quant_columns(header, columns)
         full_header = _selects_full_header(header, columns)
         # The C parser can also truncate the first row of each internal batch.
-        frame = read_identifier_tsv(
+        frame = pandas.read_csv(
             path,
-            identifier_columns=("target_id",),
+            sep="\t",
+            converters=_target_table_converters(header[0]),
             usecols=None if full_header else columns,
             low_memory=not full_header,
         )
@@ -163,7 +171,9 @@ def read_count_matrix(path: str, *, allow_positional_id: bool = False) -> pandas
     if allow_positional_id and "target_id" not in header:
         header[0] = "target_id"
     _check_matrix_columns(header, context)
-    frame = read_identifier_tsv(path, identifier_columns=("target_id",), names=header, header=0, low_memory=False)
+    frame = pandas.read_csv(
+        path, sep="\t", converters=_target_table_converters(header[0]), names=header, header=0, low_memory=False
+    )
     _reject_implicit_index(frame, context)
     columns = [column for column in header if column != "target_id"]
     error = validate_table_frame(frame, ["target_id"], context, numeric_nonnegative_columns=columns)
@@ -186,9 +196,7 @@ def _full_table_chunks(
 ) -> Generator[pandas.DataFrame, None, None]:
     # The C parser can drop surplus fields at the start of a new chunk.
     # Parse each bounded batch independently so an implicit index is visible.
-    # Keep an unnamed leading field lexical so consecutive surplus integers
-    # cannot become a RangeIndex. Named columns retain their usual inference.
-    converters = {0: str, first_column: None, "target_id": str}
+    converters = _target_table_converters(first_column)
 
     def parse(lines: list[str]) -> pandas.DataFrame:
         frame = pandas.read_csv(StringIO("".join(lines)), sep="\t", converters=converters, low_memory=False)

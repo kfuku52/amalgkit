@@ -64,6 +64,24 @@ def test_quant_reader_rejects_surplus_leading_fields(tmp_path, prefix, values):
     assert context in str(exc.value)
 
 
+@pytest.mark.parametrize('values', [
+    output_contracts.QUANT_ABUNDANCE_NUMERIC_COLUMNS,
+    ['length'],
+], ids=['full', 'partial'])
+def test_quant_reader_distinguishes_leading_measurements_from_implicit_index(tmp_path, values):
+    path = tmp_path / 'R1_abundance.tsv'
+    header = 'length\ttarget_id\teff_length\test_counts\ttpm\n'
+    rows = ['1000\t0001\t900\t4.5\t750000\n', '1200\tNA\t1100\t1.5\t250000\n']
+    path.write_text(header + ''.join(rows))
+    frame = output_contracts.read_quant_abundance(str(path), values, 'quant output')
+    assert frame['target_id'].tolist() == ['0001', 'NA']
+    assert frame['length'].tolist() == [1000, 1200]
+
+    path.write_text(header + ''.join(f'{i}\t{row}' for i, row in enumerate(rows)))
+    with pytest.raises(ValueError, match='quant output.*more fields than its header'):
+        output_contracts.read_quant_abundance(str(path), values, 'quant output')
+
+
 @pytest.fixture
 def surplus_after_preview(tmp_path):
     path = tmp_path / 'R1_abundance.tsv'
@@ -236,6 +254,18 @@ def test_identifier_reader_preserves_na_ids_without_changing_numeric_na(tmp_path
     frame = read_identifier_tsv(path, index_col=0)
     assert frame.index.tolist() == ['0001', 'NA']
     assert pandas.isna(frame.loc['NA', 'R1'])
+
+
+def test_count_matrix_preserves_positional_ids_and_rejects_implicit_index(tmp_path):
+    path = tmp_path / 'counts.tsv'
+    path.write_text('gene\tR1\n0001\t2\nNA\t3\n')
+    frame = output_contracts.read_count_matrix(str(path), allow_positional_id=True)
+    assert frame.index.tolist() == ['0001', 'NA']
+    assert frame['R1'].tolist() == [2, 3]
+
+    path.write_text('gene\tR1\n0\t0001\t2\n1\tNA\t3\n')
+    with pytest.raises(ValueError, match='Count matrix.*more fields than its header'):
+        output_contracts.read_count_matrix(str(path), allow_positional_id=True)
 
 
 @pytest.mark.parametrize(
