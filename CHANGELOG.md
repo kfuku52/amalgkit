@@ -5,6 +5,11 @@ Releases provide generated notes only for tagged releases. Patch-only updates
 remain on the default branch and are recorded below; consult this file rather
 than the Releases page for those changes.
 
+### 0.16.125 - 2026-12-27
+
+- Run the wheel smoke test and Combat-seq tests before dependency audits.
+  Audits still run after test failures and still block releases on findings.
+
 ### 0.16.124 - 2026-12-27
 
 - Use the default tool or dependency probe timeout when a positive integer

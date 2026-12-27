@@ -77,6 +77,7 @@ jobs:
           python-version: '3.14'
 
       - name: Install package and test dependencies
+        id: install
         run: |
           uv pip install pip -e ".[test,quality]"
           uv pip check
@@ -100,9 +101,6 @@ jobs:
           path: coverage.xml
           retention-days: 7
 
-      - name: Audit installed dependencies
-        run: python -m pip_audit --local --skip-editable
-
       - name: Build and validate distributions
         run: |
           python -m build
@@ -114,6 +112,10 @@ jobs:
           uv pip install --python "$RUNNER_TEMP/wheel-smoke/bin/python" dist/*.whl
           cd "$RUNNER_TEMP"
           "$RUNNER_TEMP/wheel-smoke/bin/python" -I "$GITHUB_WORKSPACE/.github/scripts/check_wheel.py"
+
+      - name: Audit installed dependencies
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: python -m pip_audit --local --skip-editable
 
   minimum-dependencies:
     runs-on: ubuntu-latest
@@ -128,6 +130,7 @@ jobs:
           cache-suffix: minimum
 
       - name: Install declared minimum dependencies
+        id: install
         run: |
           uv pip install pip -r requirements/minimum.txt \
             -c requirements/minimum-constraints.txt \
@@ -142,6 +145,7 @@ jobs:
         run: python -m pytest -q -n 2
 
       - name: Audit dependency floor
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: python -m pip_audit --local --skip-editable
 
   combatseq:
@@ -157,12 +161,14 @@ jobs:
           cache-suffix: combatseq
 
       - name: Install Combat-seq and test dependencies
+        id: install
         run: |
           uv pip install pip -e ".[combatseq,test]" "pip-audit>=2.9"
           uv pip check
 
-      - name: Audit Combat-seq dependencies
-        run: python -m pip_audit --local --skip-editable
-
       - name: Run all optional dependency tests
         run: python -m pytest -q -m optional_dependency
+
+      - name: Audit Combat-seq dependencies
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: python -m pip_audit --local --skip-editable
