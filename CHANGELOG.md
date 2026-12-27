@@ -5,7 +5,7 @@ Releases provide generated notes only for tagged releases. Patch-only updates
 remain on the default branch and are recorded below; consult this file rather
 than the Releases page for those changes.
 
-### Unreleased
+### 0.16.124 - 2026-12-27
 
 - Use the default tool or dependency probe timeout when a positive integer
   is too large to convert to a float. Zero and all negative integers disable
@@ -92,6 +92,10 @@ than the Releases page for those changes.
   Wiki updates that would copy or overwrite ignored, untracked pages.
 - Check tab-separated `amalgkit` commands in shell examples and report
   unfinished continuations at the command's first line.
+
+### 0.16.123 - 2026-12-26
+
+- Add a square project logo for software listings.
 
 ### 0.16.122 - 2026-12-22
 
