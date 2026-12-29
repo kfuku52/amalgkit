@@ -456,3 +456,58 @@ def test_plain_merge_preserves_native_metadata_filename_handling(workspace):
         assert (live / 'metadata.tsv').is_file()
         assert (live / 'Metadata.tsv/Metadata.tsv_est_counts.tsv').is_file()
     assert not list(workspace.glob('amalgkit_merge_stage_*'))
+
+
+def test_direct_matrix_export_keeps_plain_workflow_and_rolls_back(workspace, monkeypatch):
+    from amalgkit.merge_plots import _collect_est_count_summaries
+
+    parser = build_main_parser()
+    args = ['merge', '--out_dir', str(workspace)]
+    merge_main(parser.parse_args(args))
+    live = workspace / 'merge'
+    previous = _state(live)
+    dest = workspace / 'merge_gzip_matrices'
+    direct = parser.parse_args([*args, '--gzip-matrices'])
+    with pytest.raises(SystemExit):
+        parser.parse_args([*args, '--gzip', '--gzip-matrices'])
+
+    def check_stage(merge_dir, **kwargs):
+        root = Path(merge_dir)
+        assert sorted(p.name for p in root.rglob('*.tsv')) == ['Species_A_quant_model.tsv', 'metadata.tsv']
+        assert len(list(root.rglob('*.tsv.gz'))) == 3
+        assert _collect_est_count_summaries(root).equals(_collect_est_count_summaries(live))
+
+    monkeypatch.setattr('amalgkit.merge.generate_merge_plot_pdfs', check_stage)
+    merge_main(direct)
+    assert _state(live) == previous
+    for path in dest.rglob('*.tsv.gz'):
+        assert gzip.decompress(path.read_bytes()) == (live / path.relative_to(dest).with_suffix('')).read_bytes()
+    assert (dest / 'metadata.tsv').read_bytes() == (live / 'metadata.tsv').read_bytes()
+    summary = _collect_est_count_summaries(dest)
+    assert not summary.empty and summary.equals(_collect_est_count_summaries(live))
+    before = _state(dest)
+
+    def break_stage(merge_dir, **kwargs):
+        path = next(Path(merge_dir).rglob('*_est_counts.tsv.gz'))
+        path.write_bytes(path.read_bytes()[:-5])
+        _collect_est_count_summaries(merge_dir)
+
+    monkeypatch.setattr('amalgkit.merge.generate_merge_plot_pdfs', break_stage)
+    with pytest.raises(EOFError):
+        merge_main(direct)
+    assert _state(dest) == before and _state(live) == previous
+
+
+def test_direct_matrix_plot_reads_checked_chunks(tmp_path):
+    import pandas
+    from amalgkit.merge_plots import _read_est_count_summary
+
+    plain = tmp_path / 'Species_A_est_counts.tsv'
+    compressed = tmp_path / 'Species_A_est_counts.tsv.gz'
+    content = b'target_id\t001\t002\n' + b'gene\t0.12345678901234567\t\n' * 5000
+    plain.write_bytes(content + b'last\t2\t1\n')
+    compressed.write_bytes(gzip.compress(plain.read_bytes()))
+    assert _read_est_count_summary(compressed).equals(_read_est_count_summary(plain))
+    compressed.write_bytes(gzip.compress(content + b'last\t2\t1\textra\n'))
+    with pytest.raises(pandas.errors.ParserError, match='Extra fields'):
+        _read_est_count_summary(compressed, strict=True)

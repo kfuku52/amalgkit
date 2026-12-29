@@ -15,6 +15,17 @@ For GSA inputs, read-count checks can be deferred until getfastq measures the
 original FASTQs. See [GSA native inputs](./GSA-native-inputs) for the measured
 metadata snapshot and downstream handoff.
 
+## Compressed matrices for external workflows
+
+`amalgkit merge --out_dir ./work --gzip-matrices` writes the three species
+matrices directly as `*_eff_length.tsv.gz`, `*_est_counts.tsv.gz`, and
+`*_tpm.tsv.gz` under `work/merge_gzip_matrices/<species>/`. The quantification
+model and metadata stay plain. A successful run replaces that export as a
+unit. Failure leaves the previous export intact. The normal `merge/` directory
+remains available to downstream AMALGKIT commands. Use the default mode to
+populate it. The direct export cannot be combined with `--gzip` (a separate
+snapshot containing both formats) or `--log_file`.
+
 ## Basic Use
 
 By default, `merge` uses [inferred metadata](./Metadata-and-normalization#which-metadata-is-read).

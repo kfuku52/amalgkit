@@ -553,7 +553,11 @@ def build_parser(command_handlers, command_names, version, prog=None):
     pmg_help = 'Generating transcript abundance tables. See `amalgkit merge -h`'
     pmg = subparsers.add_parser('merge', help=pmg_help, parents=[pp_out, pp_meta, pp_threads, pp_internal_jobs, pp_cpu_budget])
     pmg.set_defaults(handler=command_handlers['merge'])
-    pmg.add_argument('--gzip', action='store_true',
+    compression = pmg.add_mutually_exclusive_group()
+    compression.add_argument('--gzip-matrices', action='store_true',
+                             help='Write only compressed species abundance matrices in merge_gzip_matrices/. '
+                                  'Keep metadata and quantification models as plain TSV. Leaves merge/ unchanged.')
+    compression.add_argument('--gzip', action='store_true',
                      help='Export plain and gzip (.tsv.gz) copies of metadata.tsv and the species tables to a new '
                           'merge_gzip_<random>/tables/ directory. Prints the path and leaves merge/ unchanged. '
                           'This option cannot be used with --log_file.')

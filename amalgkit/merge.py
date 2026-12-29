@@ -3,6 +3,7 @@ import numpy
 
 from contextlib import contextmanager
 import gzip
+import io
 import json
 import os
 import shutil
@@ -417,7 +418,7 @@ def write_species_quant_model(merge_species_dir, sp_filled, detected_sra_ids, qu
     return outfile
 
 
-def write_species_merged_quant_tables(merge_species_dir, sp_filled, detected_sra_ids, target_ids, table_values, value_columns):
+def write_species_merged_quant_tables(merge_species_dir, sp_filled, detected_sra_ids, target_ids, table_values, value_columns, *, gzip_matrices=False):
     for run_id in detected_sra_ids:
         validate_run_id(run_id)
     for col in value_columns:
@@ -429,12 +430,20 @@ def write_species_merged_quant_tables(merge_species_dir, sp_filled, detected_sra
         merged = pandas.DataFrame(merged_columns, copy=False)
         outfile_name = sp_filled + '_' + col + '.tsv'
         outfile = os.path.join(merge_species_dir, outfile_name)
-        print('Writing output file:', outfile)
-        merged.to_csv(outfile, sep='\t', index=False)
+        if gzip_matrices:
+            outfile += '.gz'
+            print('Writing output file:', outfile)
+            with open(outfile, 'xb') as raw, gzip.GzipFile(
+                    filename='', fileobj=raw, mode='wb', compresslevel=1, mtime=0) as stream:
+                with io.TextIOWrapper(stream, encoding='utf-8', newline='') as target:
+                    merged.to_csv(target, sep='\t', index=False)
+        else:
+            print('Writing output file:', outfile)
+            merged.to_csv(outfile, sep='\t', index=False)
 
 
 def merge_species_quant_tables(sp, metadata, quant_dir, merge_dir, run_abundance_paths=None, allow_legacy_kallisto=False,
-                              *, read_workers=MERGE_QUANT_READ_MAX_WORKERS, species_token=None):
+                              *, read_workers=MERGE_QUANT_READ_MAX_WORKERS, species_token=None, gzip_matrices=False):
     print('processing: {}'.format(sp), flush=True)
     sp_filled = species_token
     if sp_filled is None:
@@ -482,6 +491,7 @@ def merge_species_quant_tables(sp, metadata, quant_dir, merge_dir, run_abundance
         target_ids=target_ids,
         table_values=table_values,
         value_columns=value_columns,
+        gzip_matrices=gzip_matrices,
     )
     write_species_quant_model(
         merge_species_dir=merge_species_dir,
@@ -495,7 +505,7 @@ def merge_species_quant_tables(sp, metadata, quant_dir, merge_dir, run_abundance
 
 
 def run_merge_species_jobs(metadata, quant_dir, merge_dir, run_abundance_paths, species_jobs, allow_legacy_kallisto=False,
-                           *, total_budget=None):
+                           *, total_budget=None, gzip_matrices=False):
     tokens = build_merge_species_token_map(metadata)
     if not tokens:
         raise ValueError('No valid scientific_name entries were found in metadata for merge.')
@@ -506,7 +516,7 @@ def run_merge_species_jobs(metadata, quant_dir, merge_dir, run_abundance_paths, 
         return merge_species_quant_tables(
             sp=sp, metadata=metadata, quant_dir=quant_dir, merge_dir=merge_dir,
             run_abundance_paths=run_abundance_paths, allow_legacy_kallisto=allow_legacy_kallisto,
-            read_workers=read_workers, species_token=tokens[sp],
+            read_workers=read_workers, species_token=tokens[sp], gzip_matrices=gzip_matrices,
         )
 
     if max_workers == 1:
@@ -610,10 +620,14 @@ def merge_main(args):
         raise NotADirectoryError('Output path exists but is not a directory: {}'.format(out_dir))
     quant_dir = os.path.realpath(os.path.join(out_dir, 'quant'))
     gzip_output = getattr(args, 'gzip', False)
+    gzip_matrices = getattr(args, 'gzip_matrices', False)
+    if gzip_output and gzip_matrices:
+        raise ValueError('Choose either --gzip or --gzip-matrices.')
     if gzip_output:
         staging = _staged_gzip_export(out_dir)
     else:
-        merge_dir = safe_join_component(out_dir, 'merge', label='merge output directory')
+        folder = 'merge_gzip_matrices' if gzip_matrices else 'merge'
+        merge_dir = safe_join_component(out_dir, folder, label='merge output directory')
         if os.path.exists(merge_dir) and (not os.path.isdir(merge_dir)):
             raise NotADirectoryError('Merge path exists but is not a directory: {}'.format(merge_dir))
         staging = staged_output_dir(merge_dir, redo=True, prefix='amalgkit_merge_stage_')
@@ -636,6 +650,7 @@ def merge_main(args):
             run_abundance_paths=run_abundance_paths,
             species_jobs=species_jobs,
             total_budget=total_budget,
+            gzip_matrices=gzip_matrices,
             allow_legacy_kallisto=getattr(args, 'legacy_kallisto_run_info', False),
         )
         if gzip_output:

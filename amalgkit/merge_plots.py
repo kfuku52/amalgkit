@@ -1,4 +1,5 @@
 import csv
+import gzip
 import math
 import os
 import warnings
@@ -285,10 +286,13 @@ def _save_species_histogram_pdf(
     pyplot.close(figure)
 
 
-def _read_est_count_summary(file_path):
+def _read_est_count_summary(file_path, *, strict=False):
+    compressed = os.fspath(file_path).endswith('.gz')
     try:
         header = pandas.read_csv(file_path, sep='\t', nrows=0)
     except Exception as exc:
+        if strict:
+            raise
         warnings.warn('Failed to read est_counts file. Skipping {}: {}'.format(file_path, exc))
         return None
     sample_cols = [column for column in header.columns if column != 'target_id']
@@ -299,11 +303,12 @@ def _read_est_count_summary(file_path):
         totals = pandas.Series(0.0, index=sample_cols)
         observed = pandas.Series(0, index=sample_cols)
         # The C parser can silently truncate extra fields at chunk boundaries.
-        # Until that is fixed, guard canonical uncompressed TSV rows in a
+        # Until that is fixed, guard canonical TSV rows in a
         # bounded pass; other formats retain the strict Python parser.
         engine = 'python'
-        if os.fspath(file_path).endswith('.tsv'):
-            with open(file_path, newline='', encoding='utf-8') as handle:
+        if os.fspath(file_path).endswith(('.tsv', '.tsv.gz')):
+            opener = gzip.open if compressed else open
+            with opener(file_path, mode='rt', newline='', encoding='utf-8') as handle:
                 rows = csv.reader(handle, delimiter='\t')
                 width = len(next(rows))
                 for row in rows:
@@ -317,6 +322,8 @@ def _read_est_count_summary(file_path):
                     totals += numeric.sum(axis=0, skipna=True)
                 observed += numeric.count(axis=0)
     except Exception as exc:
+        if strict:
+            raise
         warnings.warn('Failed to read est_counts file. Skipping {}: {}'.format(file_path, exc))
         return None
     mean_before = totals / observed.replace(0, numpy.nan)
@@ -337,12 +344,13 @@ def _collect_est_count_summaries(merge_dir):
     est_count_files = []
     for root, _dirs, files in os.walk(merge_dir):
         for name in files:
-            if name.endswith('_est_counts.tsv'):
+            if name.endswith('_est_counts.tsv') or (name.endswith('_est_counts.tsv.gz') and name[:-3] not in files):
                 est_count_files.append(os.path.join(root, name))
     est_count_files.sort()
     summaries = []
     for file_path in est_count_files:
-        summary_df = _read_est_count_summary(file_path)
+        # A failed direct matrix export must abort before replacing the last one.
+        summary_df = _read_est_count_summary(file_path, strict=file_path.endswith('.gz'))
         if (summary_df is None) or summary_df.empty:
             continue
         summaries.append(summary_df)

@@ -166,6 +166,8 @@ def main(argv=None):
     logger = None
     try:
         log_file = getattr(args, 'log_file', None)
+        if log_file is not None and active_command == 'merge' and args.gzip_matrices:
+            raise ValueError('--log_file cannot be used with merge --gzip-matrices. Use --log_level for stderr logging.')
         if log_file is not None and active_command == 'merge' and args.gzip:
             raise ValueError('--log_file cannot be used with merge --gzip. Use --log_level for stderr logging.')
         if log_file:
