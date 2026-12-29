@@ -361,6 +361,7 @@ def test_rerun_merge_global_issue_respects_species_filter_and_rebuilds_summary(t
     def fake_write_updated_metadata(metadata, path, args, max_workers=None):
         observed['metadata_path'] = path
         observed['written_runs'] = metadata.df['run'].tolist()
+        metadata.df.to_csv(path, sep='\t', index=False)
 
     def fake_generate_merge_plot_pdfs(merge_dir, path_metadata_merge):
         observed['plot_merge_dir'] = merge_dir

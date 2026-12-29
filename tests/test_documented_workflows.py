@@ -1,5 +1,6 @@
 """Execute documentation handoffs on tiny inputs; no SRA or taxonomy downloads."""
 
+import gzip
 import json
 import re
 import runpy
@@ -210,6 +211,18 @@ def test_select_seed_precedence_reaches_saved_metadata(tmp_path, monkeypatch, ru
 
 
 @pytest.mark.slow
+def test_getfastq_cli_reads_gzip_id_list_before_fetch(tmp_path):
+    ids = tmp_path / 'ids.txt.gz'
+    ids.write_bytes(gzip.compress(b'  # no accessions\n\n'))
+    result = subprocess.run(
+        [sys.executable, '-B', '-m', 'amalgkit', 'getfastq', '--id_list', str(ids), '--out_dir', str(tmp_path)],
+        cwd=ROOT, text=True, capture_output=True,
+    )
+    assert result.returncode == 1
+    assert 'No associated SRA is found with --id_list' in result.stderr
+
+
+@pytest.mark.slow
 def test_merge_cli_reselection_with_missing_plot_metadata(tmp_path):
     metadata_dir = tmp_path / 'metadata'
     metadata_dir.mkdir()
@@ -225,9 +238,11 @@ def test_merge_cli_reselection_with_missing_plot_metadata(tmp_path):
             '0001\t100\t80\t2\t600000\nNA\t200\t180\t3\t400000\n')
         (quant / f'{run}_run_info.json').write_text(json.dumps(
             dict(n_processed=5, n_pseudoaligned=5, p_pseudoaligned=100)))
-    result = subprocess.run([sys.executable, '-m', 'amalgkit', 'merge', '--out_dir', str(tmp_path)],
-                            cwd=ROOT, text=True, capture_output=True)
+    log = tmp_path / 'merge.jsonl'
+    command = [sys.executable, '-m', 'amalgkit', '--log_file', str(log), 'merge', '--out_dir', str(tmp_path)]
+    result = subprocess.run(command, cwd=ROOT, text=True, capture_output=True)
     assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(log.read_text().splitlines()[-1])['event'] == 'command_end'
     table = _read(tmp_path / 'merge/Species_A/Species_A_est_counts.tsv')
     assert table.columns.tolist() == ['target_id', '0001']
     assert table['target_id'].tolist() == ['0001', 'NA']

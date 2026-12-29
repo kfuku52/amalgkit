@@ -8,7 +8,7 @@ import re
 from amalgkit.download_utils import acquire_exclusive_lock
 from amalgkit.gsa_fastq import is_gsa_row, manifest_fingerprint
 from amalgkit.gsa_select import resolve_deferred_selection, validate_selection_ready
-from amalgkit.metadata_utils import Metadata, read_metadata_tsv
+from amalgkit.metadata_utils import Metadata, read_accession_list, read_metadata_tsv
 from amalgkit.output_utils import atomic_output_path, atomic_write_dataframe
 
 MEASURED_COLUMNS = (
@@ -112,9 +112,7 @@ def _validate_source(source):
             ):
                 raise ValueError("GSA metadata source changed since loading; rerun getfastq with the current source")
     if source.get("id_list") is not None:
-        with open(source["id_list"]) as handle:
-            ids = [line.strip() for line in handle if line.strip() and not line.lstrip().startswith("#")]
-        if ids != source["requested_ids"]:
+        if read_accession_list(source["id_list"]) != source["requested_ids"]:
             raise ValueError("GSA accession list changed since loading; rerun getfastq with the current source")
 
 

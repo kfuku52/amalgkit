@@ -5,6 +5,15 @@ Releases provide generated notes only for tagged releases. Patch-only updates
 remain on the default branch and are recorded below; consult this file rather
 than the Releases page for those changes.
 
+### 0.16.126 - 2026-12-29
+
+- Accept gzip-compressed (`.gz`) accession lists with `getfastq --id_list`,
+  including when rechecking GSA inputs before saving measured metadata.
+- Add `merge --gzip` to export plain and gzip copies of `metadata.tsv` and
+  the species tables. Each run prints its new `merge_gzip_<random>/tables/`
+  path and leaves earlier snapshots and `merge/` unchanged. This mode
+  rejects `--log_file` before opening a log.
+
 ### 0.16.125 - 2026-12-27
 
 - Run the wheel smoke test and Combat-seq tests before dependency audits.

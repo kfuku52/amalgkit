@@ -852,7 +852,8 @@ def test_merge_main_parallel_species_jobs(tmp_path, monkeypatch):
     monkeypatch.setattr('amalgkit.merge.load_metadata', lambda _args: metadata)
     monkeypatch.setattr('amalgkit.merge.merge_species_quant_tables', fake_merge_species)
     monkeypatch.setattr('amalgkit.merge.merge_fastp_stats_into_metadata', lambda m, _d, max_workers='auto': m)
-    monkeypatch.setattr('amalgkit.merge.write_updated_metadata', lambda _m, _p, _a, max_workers='auto': None)
+    monkeypatch.setattr('amalgkit.merge.write_updated_metadata',
+                        lambda m, path, _a, max_workers='auto': m.df.to_csv(path, sep='\t', index=False))
     monkeypatch.setattr('amalgkit.merge.generate_merge_plot_pdfs', lambda merge_dir, path_metadata_merge: None)
 
     merge_main(args)
@@ -883,7 +884,8 @@ def test_merge_main_cpu_budget_caps_species_jobs_to_serial(tmp_path, monkeypatch
     monkeypatch.setattr('amalgkit.merge.merge_species_quant_tables', fake_merge_species)
     monkeypatch.setattr('amalgkit.merge.run_tasks_with_optional_threads', fail_if_called)
     monkeypatch.setattr('amalgkit.merge.merge_fastp_stats_into_metadata', lambda m, _d, max_workers='auto': m)
-    monkeypatch.setattr('amalgkit.merge.write_updated_metadata', lambda _m, _p, _a, max_workers='auto': None)
+    monkeypatch.setattr('amalgkit.merge.write_updated_metadata',
+                        lambda m, path, _a, max_workers='auto': m.df.to_csv(path, sep='\t', index=False))
     monkeypatch.setattr('amalgkit.merge.generate_merge_plot_pdfs', lambda merge_dir, path_metadata_merge: None)
 
     merge_main(args)
@@ -903,7 +905,8 @@ def test_merge_main_runs_without_legacy_r_hooks(tmp_path, monkeypatch):
     monkeypatch.setattr('amalgkit.merge.load_metadata', lambda _args: metadata)
     monkeypatch.setattr('amalgkit.merge.merge_species_quant_tables', lambda **_kwargs: 1)
     monkeypatch.setattr('amalgkit.merge.merge_fastp_stats_into_metadata', lambda m, _d, max_workers='auto': m)
-    monkeypatch.setattr('amalgkit.merge.write_updated_metadata', lambda _m, _p, _a, max_workers='auto': None)
+    monkeypatch.setattr('amalgkit.merge.write_updated_metadata',
+                        lambda m, path, _a, max_workers='auto': m.df.to_csv(path, sep='\t', index=False))
     monkeypatch.setattr('amalgkit.merge.generate_merge_plot_pdfs', lambda merge_dir, path_metadata_merge: None)
 
     merge_main(args)

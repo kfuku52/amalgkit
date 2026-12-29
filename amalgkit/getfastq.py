@@ -84,6 +84,7 @@ from amalgkit.metadata_utils import (
     get_newest_intermediate_file_extension,
     get_sra_stat,
     load_metadata,
+    read_accession_list as _read_sra_id_list,
     strtobool,
 )
 from amalgkit.parallel_utils import (
@@ -405,14 +406,6 @@ def getfastq_search_term(ncbi_id, additional_search_term=None):
     else:
         search_term = ncbi_id + ' AND ' + additional_search_term
     return search_term
-
-def _read_sra_id_list(path_id_list):
-    with open(path_id_list) as fin:
-        return [
-            line.strip()
-            for line in fin
-            if (line.strip() != '') and (not line.lstrip().startswith('#'))
-        ]
 
 def _fetch_single_sra_metadata_frame(args, sra_id, log_details=True):
     if is_gsa_accession(sra_id):
@@ -6615,12 +6608,7 @@ def getfastq_metadata(args):
     if args.id_list is not None:
         print('--id_list is specified. Retrieving metadata from the accession archive.')
         Entrez.email = args.entrez_email
-        id_list_path = os.path.realpath(args.id_list)
-        if not os.path.exists(id_list_path):
-            raise FileNotFoundError('SRA ID list file not found: {}'.format(id_list_path))
-        if not os.path.isfile(id_list_path):
-            raise IsADirectoryError('SRA ID list path exists but is not a file: {}'.format(id_list_path))
-        sra_id_list = _read_sra_id_list(id_list_path)
+        sra_id_list = _read_sra_id_list(args.id_list)
         metadata_frames = _fetch_id_list_metadata_frames(args, sra_id_list)
         if len(metadata_frames)==0:
             raise RuntimeError('No associated SRA is found with --id_list.')

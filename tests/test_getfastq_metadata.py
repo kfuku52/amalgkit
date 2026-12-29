@@ -1225,10 +1225,11 @@ class TestGetfastqMetadataIdFiltering:
         with pytest.raises(ValueError, match='mutually exclusive'):
             getfastq_metadata(Args())
 
-    def test_rejects_missing_id_list_path(self, tmp_path):
+    @pytest.mark.parametrize('suffix', ['', '.gz'])
+    def test_rejects_missing_id_list_path(self, tmp_path, suffix):
         class Args:
             id = None
-            id_list = str(tmp_path / 'missing_ids.txt')
+            id_list = str(tmp_path / ('missing_ids.txt' + suffix))
             entrez_email = 'test@example.org'
             entrez_additional_search_term = None
             layout = 'single'
@@ -1239,8 +1240,9 @@ class TestGetfastqMetadataIdFiltering:
         with pytest.raises(FileNotFoundError, match='SRA ID list file not found'):
             getfastq_metadata(Args())
 
-    def test_rejects_directory_id_list_path(self, tmp_path):
-        id_list_dir = tmp_path / 'ids_dir'
+    @pytest.mark.parametrize('suffix', ['', '.gz'])
+    def test_rejects_directory_id_list_path(self, tmp_path, suffix):
+        id_list_dir = tmp_path / ('ids_dir' + suffix)
         id_list_dir.mkdir()
 
         class Args:
@@ -1356,16 +1358,11 @@ class TestGetfastqMetadataIdFiltering:
 
 
 class TestGetfastqMetadataIdListParsing:
-    def test_ignores_blank_and_comment_lines(self, tmp_path, monkeypatch):
-        id_list_path = tmp_path / 'ids.txt'
-        id_list_path.write_text('\n'.join([
-            '# comment',
-            'SRR100',
-            '',
-            '   # indented comment',
-            'SRR200  ',
-            '   ',
-        ]))
+    @pytest.mark.parametrize('suffix', ['', '.gz', '.GZ'])
+    def test_ignores_blank_and_comment_lines(self, tmp_path, monkeypatch, suffix):
+        id_list_path = tmp_path / ('ids.txt' + suffix)
+        content = b'# comment\nSRR100\n\n   # indented comment\nSRR200  \n   \n  SRR100'
+        id_list_path.write_bytes(gzip.compress(content) if suffix else content)
 
         called_terms = []
 
@@ -1403,7 +1400,20 @@ class TestGetfastqMetadataIdListParsing:
         metadata = getfastq_metadata(Args())
 
         assert called_terms == ['SRR100', 'SRR200']
-        assert set(metadata.df['run'].tolist()) == {'SRR100', 'SRR200'}
+        assert metadata.df['run'].tolist() == ['SRR100', 'SRR200', 'SRR100']
+
+    @pytest.mark.parametrize('content, error', [
+        pytest.param(b'SRR100\n', gzip.BadGzipFile, id='plain-with-gz-suffix'),
+        pytest.param(gzip.compress(b'SRR100\n')[:-4], EOFError, id='truncated'),
+    ])
+    def test_invalid_gzip_fails_before_fetch(self, tmp_path, monkeypatch, content, error):
+        path = tmp_path / 'ids.txt.gz'
+        path.write_bytes(content)
+        args = SimpleNamespace(id=None, id_list=str(path), entrez_email='')
+        monkeypatch.setattr('amalgkit.getfastq._fetch_id_list_metadata_frames',
+                            lambda *_: pytest.fail('Unexpected metadata request'))
+        with pytest.raises(error):
+            getfastq_metadata(args)
 
     def test_parallel_id_list_fetch_uses_capped_workers(self, tmp_path, monkeypatch):
         id_list_path = tmp_path / 'ids.txt'

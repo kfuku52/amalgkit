@@ -311,7 +311,8 @@ def build_parser(command_handlers, command_names, version, prog=None):
                      help='default=%(default)s: BioProject/BioSample/SRR or GSA CRA/CRX/CRR/PRJCA ID. This option can be used to directly specify '
                           'an ID to start FASTQ generation without running `amalgkit metadata` beforehand.')
     pge.add_argument('--id_list', metavar='PATH', default=None, type=str, required=False, action='store',
-                     help='default=%(default)s: File with SRA and/or GSA IDs, one per line. Otherwise works like --id')
+                     help='default=%(default)s: Plain text or gzip (.gz) file with SRA and/or GSA IDs, one per line. '
+                          'Blank lines and lines starting with # are ignored. Otherwise works like --id.')
     pge.add_argument('--layout', metavar='single|paired|auto', default='auto', type=str, required=False, action='store',
                      choices=['single', 'paired', 'auto'],
                      help='default=%(default)s: Library layout of RNA-seq data to be dumped. '
@@ -552,6 +553,10 @@ def build_parser(command_handlers, command_names, version, prog=None):
     pmg_help = 'Generating transcript abundance tables. See `amalgkit merge -h`'
     pmg = subparsers.add_parser('merge', help=pmg_help, parents=[pp_out, pp_meta, pp_threads, pp_internal_jobs, pp_cpu_budget])
     pmg.set_defaults(handler=command_handlers['merge'])
+    pmg.add_argument('--gzip', action='store_true',
+                     help='Export plain and gzip (.tsv.gz) copies of metadata.tsv and the species tables to a new '
+                          'merge_gzip_<random>/tables/ directory. Prints the path and leaves merge/ unchanged. '
+                          'This option cannot be used with --log_file.')
     pmg.add_argument('--legacy_kallisto_run_info', action='store_true',
                      help='Allow selected legacy kallisto runs without run-info JSON; record their length model as effective.')
 

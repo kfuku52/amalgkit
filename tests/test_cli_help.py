@@ -1,3 +1,4 @@
+import gzip
 import subprocess
 import sys
 from pathlib import Path
@@ -34,6 +35,43 @@ def test_root_help_documents_debug_tracebacks():
     assert '--log_level' in out.stdout
     assert '--log_file' in out.stdout
     assert 'full traceback' in out.stdout.lower()
+
+
+def test_merge_help_explains_gzip_log_restriction():
+    out = run_cli('help', 'merge')
+    assert out.returncode == 0
+    assert '--gzip' in out.stdout and 'merge_gzip_<random>/tables/' in out.stdout
+    assert 'cannot be used with --log_file' in ' '.join(out.stdout.split())
+
+
+def test_gzip_merge_rejects_log_before_creating_directories(tmp_path):
+    log = tmp_path / 'logs/events.jsonl'
+    out = run_cli('--log_file', str(log), 'merge', '--gzip', '--out_dir', str(tmp_path / 'work'))
+    assert list(tmp_path.iterdir()) == []
+    assert out.returncode == 1 and out.stdout == ''
+    assert '--log_file' in out.stderr and 'merge --gzip' in out.stderr
+
+
+@pytest.mark.parametrize('relative', [
+    'merge_gzip_previous/tables/metadata.tsv.gz',
+    'merge_gzip/metadata.tsv.gz', 'merge/metadata.tsv', 'quant/R1/R1_abundance.tsv',
+    'metadata/metadata.tsv', 'getfastq/gsa_metadata_state.json', 'getfastq/gsa_metadata.lock',
+    'amalgkit_rerun_backup_previous/metadata.tsv', 'sanity/sanity_report.json', '.merge_gzip.amalgkit-output.lock',
+])
+def test_gzip_merge_rejects_chained_log_alias_before_append(tmp_path, relative):
+    target = tmp_path / 'original'
+    content = gzip.compress(b'run\n0001\n') if relative.endswith('.gz') else b'original\n'
+    target.write_bytes(content)
+    table = tmp_path / relative
+    table.parent.mkdir(parents=True, exist_ok=True)
+    table.symlink_to(target)
+    log = tmp_path / 'events.jsonl'
+    log.symlink_to(table)
+
+    out = run_cli('--log_file', str(log), 'merge', '--out_dir', str(tmp_path), '--gzip')
+    assert target.read_bytes() == content
+    assert out.returncode == 1 and out.stdout == ''
+    assert '--log_file' in out.stderr and 'merge --gzip' in out.stderr
 
 
 def test_help_topic_quant_mentions_backend_specific_index_building():

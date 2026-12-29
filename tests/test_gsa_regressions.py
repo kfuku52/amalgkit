@@ -163,10 +163,12 @@ def test_multiple_direct_id_jobs_preserve_snapshot_union(tmp_path):
 
 
 @pytest.mark.parametrize('order', [(1, 2), (2, 1)])
-def test_accession_array_workflow_keeps_all_runs_for_quant(tmp_path, monkeypatch, order):
+@pytest.mark.parametrize('compressed', [False, True])
+def test_accession_array_workflow_keeps_all_runs_for_quant(tmp_path, monkeypatch, order, compressed):
     rows = [manifest_row(run=run) for run in ['CRR0001', 'CRR0002']]
-    ids = tmp_path / 'ids.txt'
-    ids.write_text('CRR0001\nCRR0002\n')
+    ids = tmp_path / ('ids.txt.gz' if compressed else 'ids.txt')
+    content = b'CRR0001\n  # second batch\n\nCRR0002\n'
+    ids.write_bytes(gzip.compress(content) if compressed else content)
     payloads = {}
     for row in rows:
         payloads.update(payloads_for_row(row))
@@ -204,13 +206,14 @@ def test_source_edit_during_download_blocks_workflow_publication(tmp_path, monke
     assert not list((tmp_path / 'getfastq').glob('CRR*/*.amalgkit.fastq.gz'))
 
 
-def test_accession_list_edit_during_processing_is_rejected(tmp_path):
-    ids = tmp_path / 'ids.txt'
-    ids.write_text('CRR0001\n')
+@pytest.mark.parametrize('compressed', [False, True])
+def test_accession_list_edit_during_processing_is_rejected(tmp_path, compressed):
+    ids = tmp_path / ('ids.txt.gz' if compressed else 'ids.txt')
+    ids.write_bytes(gzip.compress(b'CRR0001\n') if compressed else b'CRR0001\n')
     args = native_args(tmp_path, '--id_list', str(ids))
     source = Metadata.from_DataFrame(pandas.DataFrame([manifest_row()]))
     capture_gsa_accession_source(args, source, ['CRR0001'])
-    ids.write_text('CRR0002\n')
+    ids.write_bytes(gzip.compress(b'CRR0002\n') if compressed else b'CRR0002\n')
     with pytest.raises(ValueError, match='accession list changed'):
         publish_gsa_snapshot(args, Metadata.from_DataFrame(pandas.DataFrame([measured(manifest_row())])))
 

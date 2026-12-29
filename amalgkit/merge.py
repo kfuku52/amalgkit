@@ -1,8 +1,12 @@
 import pandas
 import numpy
 
+from contextlib import contextmanager
+import gzip
 import json
 import os
+import shutil
+import tempfile
 import warnings
 from amalgkit import getfastq_sampling as sampling
 from amalgkit.filter_utils import staged_output_dir
@@ -61,6 +65,7 @@ GETFASTQ_STAGE_COLUMNS = [
 ]
 GETFASTQ_MERGE_COLUMNS = FASTP_STATS_COLUMNS + GETFASTQ_PERCENT_COLUMNS + GETFASTQ_STAGE_COLUMNS + sampling.STATS_COLUMNS
 MERGE_QUANT_READ_MAX_WORKERS = 4
+MERGE_VALUE_COLUMNS = ('eff_length', 'est_counts', 'tpm')
 
 
 def merge_species_output_token(scientific_name):
@@ -462,7 +467,7 @@ def merge_species_quant_tables(sp, metadata, quant_dir, merge_dir, run_abundance
         return 0
     os.makedirs(merge_species_dir, exist_ok=True)
 
-    value_columns = ['eff_length', 'est_counts', 'tpm']
+    value_columns = list(MERGE_VALUE_COLUMNS)
     target_ids, table_values = load_quant_tables_once(
         detected_sra_ids=detected_sra_ids,
         quant_out_paths=quant_out_paths,
@@ -530,6 +535,68 @@ def generate_merge_plot_pdfs(merge_dir, path_metadata_merge):
     )
 
 
+@contextmanager
+def _private_export_directory(out_dir, prefix, cleanup):
+    path = tempfile.mkdtemp(prefix=prefix, dir=out_dir)
+    owned = os.lstat(path)
+    try:
+        yield path, owned
+    except BaseException as exc:
+        try:
+            if os.path.samestat(owned, os.lstat(path)):
+                cleanup(path)
+        except FileNotFoundError:
+            pass
+        except OSError as cleanup_error:
+            exc.add_note(f'Could not clean up {path}: {cleanup_error}')
+        raise
+
+
+@contextmanager
+def _staged_gzip_export(out_dir):
+    with _private_export_directory(out_dir, 'amalgkit_merge_stage_', shutil.rmtree) as (stage, owned):
+        yield stage
+        if not os.path.samestat(owned, os.lstat(stage)):
+            raise ValueError(f'Staged merge directory was replaced: {stage}')
+        # A fresh private parent keeps the rename exclusive without reserving
+        # a shared name that could activate dangling links in the pipeline.
+        with _private_export_directory(out_dir, 'merge_gzip_', os.rmdir) as (snapshot, _):
+            tables = os.path.join(snapshot, 'tables')
+            os.rename(stage, tables)
+    print(f'Merge gzip snapshot: {tables}', flush=True)
+
+
+def _gzip_merge_tables(stage_dir, species_tokens):
+    """Copy only the fixed TSVs produced by this merge, before publication."""
+    tables = [os.path.join(stage_dir, 'metadata.tsv')]
+    for token in species_tokens:
+        directory = safe_join_component(stage_dir, token)
+        tables.extend(os.path.join(directory, f'{token}_{column}.tsv')
+                      for column in (*MERGE_VALUE_COLUMNS, 'quant_model'))
+
+    def require_table(path):
+        if os.path.islink(path) or not os.path.isfile(path) or not os.path.getsize(path):
+            raise FileNotFoundError(f'Missing or empty staged merge output: {path}')
+
+    for table in tables:
+        require_table(table)
+        destination = safe_join_component(os.path.dirname(table), os.path.basename(table) + '.gz')
+        with open(table, 'rb') as source, gzip.open(destination, 'xb') as compressed:
+            shutil.copyfileobj(source, compressed)
+    for table in tables:
+        require_table(table)
+        destination = table + '.gz'
+        require_table(destination)
+        # Read through EOF to verify both the contents and the gzip trailer.
+        with open(table, 'rb') as source, gzip.open(destination, 'rb') as compressed:
+            while True:
+                chunk = source.read(1024 * 1024)
+                if compressed.read(1024 * 1024) != chunk:
+                    raise ValueError(f'Gzip copy does not match staged merge output: {destination}')
+                if not chunk:
+                    break
+
+
 def merge_main(args):
     species_jobs, total_budget = resolve_worker_allocation(
         requested_workers=getattr(args, 'internal_jobs', 'auto'),
@@ -542,9 +609,14 @@ def merge_main(args):
     if os.path.exists(out_dir) and (not os.path.isdir(out_dir)):
         raise NotADirectoryError('Output path exists but is not a directory: {}'.format(out_dir))
     quant_dir = os.path.realpath(os.path.join(out_dir, 'quant'))
-    merge_dir = safe_join_component(out_dir, 'merge', label='merge output directory')
-    if os.path.exists(merge_dir) and (not os.path.isdir(merge_dir)):
-        raise NotADirectoryError('Merge path exists but is not a directory: {}'.format(merge_dir))
+    gzip_output = getattr(args, 'gzip', False)
+    if gzip_output:
+        staging = _staged_gzip_export(out_dir)
+    else:
+        merge_dir = safe_join_component(out_dir, 'merge', label='merge output directory')
+        if os.path.exists(merge_dir) and (not os.path.isdir(merge_dir)):
+            raise NotADirectoryError('Merge path exists but is not a directory: {}'.format(merge_dir))
+        staging = staged_output_dir(merge_dir, redo=True, prefix='amalgkit_merge_stage_')
     metadata = load_metadata(clone_namespace(args, _prefer_gsa_snapshot=True))
     validate_metadata_columns(
         metadata=metadata,
@@ -556,7 +628,7 @@ def merge_main(args):
         target_runs=set(collect_valid_run_ids(metadata.df.loc[:, 'run'].values)),
     )
     print('Detected {:,} quant abundance files across all runs.'.format(len(run_abundance_paths)), flush=True)
-    with staged_output_dir(merge_dir, redo=True, prefix='amalgkit_merge_stage_') as stage_dir:
+    with staging as stage_dir:
         run_merge_species_jobs(
             metadata=metadata,
             quant_dir=quant_dir,
@@ -566,8 +638,15 @@ def merge_main(args):
             total_budget=total_budget,
             allow_legacy_kallisto=getattr(args, 'legacy_kallisto_run_info', False),
         )
+        if gzip_output:
+            # Only species with quantified runs created directories.
+            with os.scandir(stage_dir) as entries:
+                species = [entry.name for entry in entries if entry.is_dir(follow_symlinks=False)]
         print('Getting mapping rate from quant output and write new metadata file into merge directory.', flush=True)
         metadata = merge_fastp_stats_into_metadata(metadata, out_dir, max_workers=total_budget)
-        path_metadata_merge = os.path.join(stage_dir, 'metadata.tsv')
+        path_metadata_merge = (safe_join_component(stage_dir, 'metadata.tsv') if gzip_output
+                               else os.path.join(stage_dir, 'metadata.tsv'))
         write_updated_metadata(metadata, path_metadata_merge, args, max_workers=total_budget)
         generate_merge_plot_pdfs(merge_dir=stage_dir, path_metadata_merge=path_metadata_merge)
+        if gzip_output:
+            _gzip_merge_tables(stage_dir, species)

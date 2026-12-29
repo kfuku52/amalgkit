@@ -95,6 +95,21 @@ amalgkit merge --out_dir ./work
 amalgkit finalize --out_dir ./work --input_dir ./work/merge --metadata ./work/merge/metadata.tsv --batch_effect_alg no
 ```
 
+`getfastq --id_list` accepts plain text or gzip files such as `ids.txt.gz`.
+Use one SRA or GSA accession per line. Blank lines and lines starting with
+`#` after any leading whitespace are ignored.
+
+Run `amalgkit merge --out_dir ./work --gzip` to export a standalone snapshot.
+Each run prints the path to a new private `work/merge_gzip_<random>/tables/`
+directory. It contains `metadata.tsv` and each species table (counts, effective
+lengths, TPM and quantification model) beside a verified `.tsv.gz` copy.
+Earlier snapshots and `work/merge/` stay unchanged.
+
+Run `merge` without `--gzip` for the normal pipeline. Downstream discovery,
+`sanity` and `rerun` continue to use `merge/` and ignore the snapshots.
+The export does not accept `--log_file`. Use `--log_level INFO` before
+`merge` to log to stderr.
+
 For [private FASTQ](https://github.com/kfuku52/amalgkit/wiki/amalgkit-integrate),
 pass the generated `integrate` metadata explicitly through `getfastq`, `quant`,
 and `merge`. For CSTMM or long-read outputs, follow

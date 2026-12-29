@@ -79,6 +79,11 @@ def test_merge_legacy_kallisto_run_info_requires_explicit_option(parser):
     assert parser.parse_args(['merge', '--legacy_kallisto_run_info']).legacy_kallisto_run_info is True
 
 
+def test_merge_gzip_is_opt_in(parser):
+    assert parser.parse_args(['merge']).gzip is False
+    assert parser.parse_args(['merge', '--gzip']).gzip is True
+
+
 @pytest.mark.parametrize(
     'command, option, value',
     [pytest.param(command, option, value, id=f'{command}-{option}-{value}')

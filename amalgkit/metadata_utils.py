@@ -1,5 +1,6 @@
 import copy
 import datetime
+import gzip
 import hashlib
 import io
 import json
@@ -950,6 +951,18 @@ def metadata_species_token_map(frame, context):
         return build_species_token_map(pairs['scientific_name'], pairs['species_token'], context=context)
     names = frame['scientific_name'].fillna('').astype(str).drop_duplicates()
     return build_species_token_map(names, context=context)
+
+
+def read_accession_list(path_id_list):
+    """Read --id_list in request order, including repeated accessions."""
+    path = os.path.realpath(path_id_list)
+    if not os.path.exists(path):
+        raise FileNotFoundError('SRA ID list file not found: {}'.format(path))
+    if not os.path.isfile(path):
+        raise IsADirectoryError('SRA ID list path exists but is not a file: {}'.format(path))
+    opener = gzip.open if os.fsdecode(path_id_list).lower().endswith('.gz') else open
+    with opener(path, 'rt') as handle:
+        return [line for line in map(str.strip, handle) if line and not line.startswith('#')]
 
 
 def read_metadata_tsv(path, *, source_bytes=None):
