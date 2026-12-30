@@ -5,6 +5,12 @@ Releases provide generated notes only for tagged releases. Patch-only updates
 remain on the default branch and are recorded below; consult this file rather
 than the Releases page for those changes.
 
+### 0.16.127 - 2026-12-30
+
+- Write the three species matrices directly as gzip with `merge --gzip-matrices`.
+  The separate `merge_gzip_matrices/` export keeps metadata and quantification
+  models plain and leaves the standard `merge/` directory untouched.
+
 ### 0.16.126 - 2026-12-29
 
 - Accept gzip-compressed (`.gz`) accession lists with `getfastq --id_list`,
