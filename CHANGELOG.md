@@ -5,6 +5,17 @@ Releases provide generated notes only for tagged releases. Patch-only updates
 remain on the default branch and are recorded below; consult this file rather
 than the Releases page for those changes.
 
+### 0.16.128 - 2027-01-01
+
+- Correct symmetric duplicated mate suffixes such as `@x/1/1` and `@x/2/2`
+  and matching `+` line IDs when reading paired GSA FASTQs. Report the pair
+  count once per affected run and preserve the original files and checksums.
+  Recheck older paired caches without replacing files or partial downloads.
+- Report the run, spot, short ID hashes and mate markers when paired GSA
+  reads disagree in ID, order, markers or count. Keep raw FASTQ text out of
+  errors, including those from damaged compression streams. Retain the
+  paired diagnostic if a corrupt download cannot be recovered.
+
 ### 0.16.127 - 2026-12-30
 
 - Write the three species matrices directly as gzip with `merge --gzip-matrices`.

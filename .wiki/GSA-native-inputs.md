@@ -170,13 +170,28 @@ Explicit mate markers such as R1/R2 take precedence over sample numbers in
 filenames; conflicting explicit markers are rejected. A missing newline on a
 source's final quality line is normalized before combining file groups.
 
+For paired GSA reads, `getfastq` reduces `@x/1/1` and `@x/2/2` to `@x/1` and
+`@x/2` only when both expected suffixes occur exactly twice on the same
+nonempty ID. Native streaming and contiguous extraction also correct echoed
+IDs on `+` lines and preserve descriptions and LF or CRLF endings. Sampling
+and read-name rewriting keep their usual formatting. Validation reports one
+correction total per affected run. Original files and checksums stay unchanged.
+Older validated pairs are rechecked once under the cache lock. A failed
+recheck leaves the files, partial downloads and validation record intact.
+
+Conflicting markers or CASAVA fields, different IDs or read order, unequal
+counts and malformed pairs stop validation. Errors identify the run and
+one-based spot across file groups. Mate summaries use short ID hashes and
+marker labels, `<invalid>` or `<missing>` to avoid exposing read data.
+
 The full original input must be downloaded even when `--max_bp` is small.
 `--max_bp` retains its usual role as an extraction target, not a download-size
 limit. Minimum read length is applied before the optional filters; both mates
 are discarded together when either is too short. Additional extraction uses
 non-overlapping spot ranges from the same validated originals. Resume checks
-include the GSA file manifest and validated content digest so changing the source invalidates stale processed
-output.
+include the GSA file manifest and validated content digest so changing the
+source invalidates stale processed output.
+
 Extraction also checks that the currently validated cache has the same content
 digest as the measured input. Merge rejects statistics with a different digest
 or contradictory measured counts. Original input counts include both mates even

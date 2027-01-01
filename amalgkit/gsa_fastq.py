@@ -2,6 +2,7 @@
 
 import bz2
 from contextlib import ExitStack, closing, contextmanager, nullcontext
+from dataclasses import dataclass, field
 import gzip
 import hashlib
 import io
@@ -10,6 +11,7 @@ import json
 import os
 import re
 import stat
+import sys
 import time
 import urllib.parse
 import zlib
@@ -30,11 +32,15 @@ from amalgkit.parallel_utils import raise_task_failures, run_tasks_with_optional
 from amalgkit.runtime_utils import safe_join_component, validate_safe_path_component
 
 CACHE_SCHEMA = 1
+# Independent of the manifest schema, which determines the cache directory.
+PAIRED_HEADER_VERSION = 2
 
 
 class GsaCorruptInputError(ValueError):
-    def __init__(self, path, reason):
+    def __init__(self, path, reason, *, recoverable=True):
         self.path = path
+        self.reason = reason
+        self.recoverable = recoverable
         super().__init__("{}: {}".format(reason, path))
 
 
@@ -144,44 +150,224 @@ def _open_fastq(path):
     return open(path, "rb")
 
 
-def _records(handle, label):
+def _records(handle, label, *, paired=False):
     try:
         while header := handle.readline():
             sequence, plus, quality = handle.readline(), handle.readline(), handle.readline()
             seq, qual = sequence.rstrip(b"\r\n"), quality.rstrip(b"\r\n")
             if (
                 not header.startswith(b"@")
-                or len(header.split(None, 1)[0]) <= 1
+                or len(header) <= 1
+                or header[1:2].isspace()
                 or not plus.startswith(b"+")
                 or not seq
                 or len(seq) != len(qual)
                 or not quality
             ):
                 raise GsaCorruptInputError(label, "Malformed or truncated GSA FASTQ")
-            # A missing final newline is harmless within one source file, but
-            # would join its quality to the next group's header on extraction.
-            yield (header, sequence, plus, quality if quality.endswith(b"\n") else quality + b"\n")
+            # Complete a final LF or CRLF before checking for embedded CRs.
+            # Otherwise the next group's header would join this quality line.
+            if not quality.endswith(b"\n"):
+                quality += b"\n"
+            # A structurally complete record may still hide fields across CRs
+            # or contain a shifted header/separator. These stricter checks alone
+            # do not prove that the download was damaged.
+            if paired:
+                if any(b"\r" in line.removesuffix(b"\r\n") for line in (header, sequence, plus, quality)):
+                    raise GsaCorruptInputError(
+                        label, "Malformed or truncated GSA FASTQ (unexpected carriage return)", recoverable=False
+                    )
+                if sequence.startswith((b"+", b"@")):
+                    raise GsaCorruptInputError(
+                        label, "Malformed or truncated GSA FASTQ (marker in sequence position)", recoverable=False
+                    )
+            yield header, sequence, plus, quality
     except (OSError, EOFError, zlib.error) as exc:
-        raise GsaCorruptInputError(label, "Invalid GSA FASTQ compression stream") from exc
+        # Gzip and bzip2 signal bad data with errno-less OSErrors. A failed
+        # filesystem read is not evidence that the cached bytes are corrupt.
+        if paired and isinstance(exc, OSError) and not isinstance(exc, gzip.BadGzipFile):
+            if exc.errno is not None or not isinstance(handle, bz2.BZ2File):
+                raise
+        error = GsaCorruptInputError(label, "Invalid GSA FASTQ compression stream")
+        if not paired:
+            raise error from exc
+    else:
+        return
+    # A decoder may quote input bytes. Raising inside the handler would
+    # retain them in __context__ even with an explicit "from None".
+    raise error
 
 
-def iter_spots(cache_dir, files, *, open_fastq=None):
+def _mate_preview(record):
+    if record is None:
+        return "<missing>"
+    if isinstance(record, GsaCorruptInputError):
+        return "<invalid>"
+    # Even a complete-looking record can start with shifted quality bytes
+    # or a sequence joined to the ID. Never render input text, on either side.
+    fields = record[0].split(None, 2)
+    name = fields[0][1:]
+    markers: list[str] = []
+    for _ in range(2):
+        if not name.endswith((b"/1", b"/2")):
+            break
+        markers.insert(0, "1" if name.endswith(b"/1") else "2")
+        name = name[:-2]
+    if name.endswith((b"/1", b"/2")):
+        markers.insert(0, "extra")
+    digest = hashlib.sha256(name).hexdigest()[:12]
+    preview = f"id#{digest} slash={'+'.join(markers) or 'none'}"
+    if len(fields) > 1 and fields[1].startswith((b"1:", b"2:")):
+        preview += " CASAVA=1" if fields[1].startswith(b"1:") else " CASAVA=2"
+    return preview
+
+
+def _remove_repeated_suffix(record, name):
+    header, sequence, plus, quality = record
+    header = name[:-2] + header[len(name) :]
+    # A separator may echo the ID with or without its leading @. Keep
+    # independent comments, descriptions, whitespace and line endings intact.
+    if plus not in (b"+\n", b"+\r\n"):
+        token = plus.split(None, 1)[0]
+        if token[1:] in (name[1:], name):
+            plus = token[:-2] + plus[len(token) :]
+    return header, sequence, plus, quality
+
+
+def _header_problem(spot):
+    same_key, mates_consistent = paired_fastq_header_status(spot[0][0], spot[1][0])
+    if not same_key:
+        return "GSA paired FASTQ read IDs/order differ"
+    if not mates_consistent:
+        return "GSA FASTQ header contradicts its mate assignment"
+    return None
+
+
+def _add_pair_note(error, diagnostic):
+    if diagnostic and diagnostic not in str(error) and diagnostic not in getattr(error, "__notes__", ()):
+        error.add_note(diagnostic)
+
+
+@dataclass
+class _PairValidation:
+    """Track a GSA run across file groups, including cleanup under its input lock."""
+
+    run: str
+    position: int = 0
+    corrected_pairs: int = 0
+    diagnostic: str | None = None
+    failure: BaseException | None = None
+    retried_files: dict[str, str | None] = field(default_factory=dict)
+
+    def start_pass(self):
+        # Recovery and streaming after a proof refresh both start at spot one.
+        self.position = self.corrected_pairs = 0
+        self.diagnostic = None
+        self.failure = None
+
+    def describe(self, reason, position, left="<invalid>", right="<invalid>"):
+        return f"{reason} for {self.run} at spot {position}: R1={left}, R2={right}"
+
+    def mate_records(self, handle, path):
+        try:
+            with self.verifying_file(path):
+                yield from _records(handle, path, paired=True)
+        except GsaCorruptInputError as error:
+            # zip_longest may still encounter an I/O failure fetching R2.
+            # Keep the framing reason until validate can summarize both mates.
+            self.diagnostic = self.describe(error.reason, self.position + 1)
+            yield error
+
+    @contextmanager
+    def verifying_file(self, path):
+        # Only attribute I/O performed on this file. An open peer's context
+        # manager also receives the failing stream's exception on unwind.
+        try:
+            yield
+        except OSError:
+            self.diagnostic = self.diagnostic or self.retried_files.get(path)
+            raise
+
+    @contextmanager
+    def preserve_diagnostic(self):
+        # Stream cleanup or provider verification can replace the original
+        # exception. Only carry the safe summary built by the pair validator.
+        try:
+            yield
+        except (Exception, KeyboardInterrupt) as error:
+            if self.diagnostic:
+                self.failure = error
+                _add_pair_note(error, self.diagnostic)
+            raise
+
+    def error(self, reason, spot, *, corrupt=None):
+        # Retain the original validator's diagnostic when a more specific
+        # marker error explains why the unmodified pair failed.
+        if corrupt is None and None not in spot:
+            original = _header_problem(spot)
+            if original and original != reason:
+                reason = f"{reason} ({original})"
+        self.diagnostic = self.describe(reason, self.position, _mate_preview(spot[0]), _mate_preview(spot[1]))
+        if corrupt is not None:
+            return GsaCorruptInputError(corrupt.path, self.diagnostic, recoverable=corrupt.recoverable)
+        return ValueError(self.diagnostic)
+
+    def validate(self, spot):
+        self.position += 1
+        for record in spot:
+            if isinstance(record, GsaCorruptInputError):
+                raise self.error(record.reason, spot, corrupt=record)
+        if None in spot:
+            raise self.error("GSA paired FASTQ record counts differ", spot)
+
+        pair = spot
+        left = spot[0][0].split(None, 1)[0]
+        right = spot[1][0].split(None, 1)[0]
+        # Check both markers before the usual comparison strips one. Otherwise
+        # even conflicting names like x/1/1 and x/1/2 can appear to agree.
+        repeated = (b"/1/1", b"/1/2", b"/2/1", b"/2/2")
+        corrected = left.endswith(repeated) or right.endswith(repeated)
+        if corrected:
+            left_base, right_base = left[1:-4], right[1:-4]
+            if (
+                not left.endswith(b"/1/1")
+                or not right.endswith(b"/2/2")
+                or left_base.endswith((b"/1", b"/2"))
+                or right_base.endswith((b"/1", b"/2"))
+            ):
+                raise self.error("GSA paired FASTQ has inconsistent duplicated mate markers", spot)
+            if not left_base or not right_base:
+                raise self.error("GSA paired FASTQ has duplicated mate markers on an empty read ID", spot)
+            if left_base != right_base:
+                raise self.error("GSA paired FASTQ read IDs/order differ", spot)
+            pair = _remove_repeated_suffix(spot[0], left), _remove_repeated_suffix(spot[1], right)
+        elif left in (b"@/1", b"@/2") or right in (b"@/1", b"@/2"):
+            raise self.error("GSA paired FASTQ has an empty read ID", spot)
+
+        # Validate the corrected pair, but summarize the original markers.
+        if problem := _header_problem(pair):
+            raise self.error(problem, spot)
+        if corrected:
+            self.corrected_pairs += 1
+        return pair
+
+
+def iter_spots(cache_dir, files, *, open_fastq=None, pairs=None):
     open_fastq = _open_fastq if open_fastq is None else open_fastq
+    if pairs is None:
+        pairs = _PairValidation(os.path.basename(os.path.dirname(cache_dir)))
+    pairs.start_pass()
     for _, entry_group in itertools.groupby(files, key=lambda entry: entry["group"]):
         entries = list(entry_group)
-        with ExitStack() as stack:
+        with pairs.preserve_diagnostic(), ExitStack() as stack:
             paths = [os.path.join(cache_dir, entry["filename"]) for entry in entries]
-            streams = [_records(stack.enter_context(open_fastq(path)), path) for path in paths]
+            records = pairs.mate_records if len(paths) == 2 else _records
+            streams = []
+            for path in paths:
+                with pairs.verifying_file(path):
+                    streams.append(records(stack.enter_context(open_fastq(path)), path))
             for spot in itertools.zip_longest(*streams):
-                if any(record is None for record in spot):
-                    raise ValueError("GSA paired FASTQ record counts differ: {}".format(paths))
-                if len(spot) == 2:
-                    same_key, mates_consistent = paired_fastq_header_status(spot[0][0], spot[1][0])
-                    if not same_key:
-                        raise ValueError("GSA paired FASTQ read IDs/order differ: {}".format(paths))
-                    if not mates_consistent:
-                        raise ValueError("GSA FASTQ header contradicts its mate assignment: {}".format(paths))
-                yield spot
+                yield pairs.validate(spot) if len(spot) == 2 else spot
 
 
 def _validate_file_size(path, entry):
@@ -200,7 +386,9 @@ def _open_fastq_stream(raw, path):
     return nullcontext(raw)
 
 
-def _scan_inputs(directory, files):
+def _scan_inputs(directory, files, *, pairs=None):
+    if pairs is None:
+        pairs = _PairValidation(os.path.basename(os.path.dirname(directory)))
     entries = {os.path.join(directory, item["filename"]): item for item in files}
     digests = {}
     identities = {}
@@ -226,32 +414,41 @@ def _scan_inputs(directory, files):
                     yield reads
                 # Some decoders stop at the last compressed member. The proof
                 # covers the complete downloaded object, including any tail.
-                while stream.read(1024**2):
-                    pass
-            after = os.stat(path, follow_symlinks=False)
-            fields = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
-            if any(getattr(before, field) != getattr(after, field) for field in fields):
-                raise OSError("GSA FASTQ changed during verification: {}".format(path))
+                with pairs.verifying_file(path):
+                    while stream.read(1024**2):
+                        pass
+            with pairs.verifying_file(path):
+                after = os.stat(path, follow_symlinks=False)
+                fields = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
+                if any(getattr(before, field) != getattr(after, field) for field in fields):
+                    raise OSError("GSA FASTQ changed during verification: {}".format(path))
             if md5 is not None and md5.hexdigest() != expected_md5:
                 raise GsaCorruptInputError(path, "GSA FASTQ checksum mismatch")
             name = entry["filename"]
             digests[name] = sha256.hexdigest()
             identities[name] = {"size": before.st_size, "mtime_ns": before.st_mtime_ns, "ctime_ns": before.st_ctime_ns}
+        if path in pairs.retried_files:
+            # Retain the one-retry limit, but forget the resolved diagnosis.
+            pairs.retried_files[path] = None
 
     spots, bases = 0, 0
     try:
-        for spot in iter_spots(directory, files, open_fastq=open_verified_fastq):
+        for spot in iter_spots(directory, files, open_fastq=open_verified_fastq, pairs=pairs):
             spots += 1
             bases += sum(len(record[1].rstrip(b"\r\n")) for record in spot)
-    except GsaCorruptInputError:
-        raise
-    except ValueError:
+    except ValueError as exc:
+        if isinstance(exc, GsaCorruptInputError) and exc.recoverable:
+            raise
         # A mate-pair error may be the first symptom of a corrupted upload.
         # Check the provider's MD5 so recovery still targets the affected file.
-        for path, entry in entries.items():
-            expected_md5 = entry.get("expected_md5")
-            if expected_md5 is not None and calculate_file_md5(path) != expected_md5:
-                raise GsaCorruptInputError(path, "GSA FASTQ checksum mismatch") from None
+        with pairs.preserve_diagnostic():
+            for path, entry in entries.items():
+                expected_md5 = entry.get("expected_md5")
+                if expected_md5 is not None and calculate_file_md5(path) != expected_md5:
+                    if isinstance(exc, GsaCorruptInputError) and exc.path == path:
+                        exc.recoverable = True
+                        raise
+                    raise GsaCorruptInputError(path, "GSA FASTQ checksum mismatch") from None
         raise
     if not spots or not bases:
         raise ValueError("GSA Run contains no FASTQ records")
@@ -266,11 +463,38 @@ def _scan_inputs(directory, files):
     return stats, identities
 
 
-def _read_cached_stats(directory, files):
+def _validate_and_publish(directory, files, pairs):
+    stats, identities = _scan_inputs(directory, files, pairs=pairs)
+    result = {"schema": CACHE_SCHEMA, "stats": stats, "files": identities}
+    if files[0]["mate"]:
+        result["paired_header_version"] = PAIRED_HEADER_VERSION
+    with atomic_output_path(os.path.join(directory, "validated.json")) as temporary:
+        with open(temporary, "w") as handle:
+            json.dump(result, handle, sort_keys=True)
+    if pairs.corrected_pairs:
+        unit = "pair" if pairs.corrected_pairs == 1 else "pairs"
+        print(
+            f"GSA {pairs.run}: corrected duplicated mate suffixes in {pairs.corrected_pairs:,} {unit}.",
+            file=sys.stderr,
+            flush=True,
+        )
+    return stats
+
+
+def _cache_file_present(path):
+    # Only an absent file permits a download. A failed lookup must never
+    # authorize replacing an existing payload or its validation proof.
+    try:
+        _file_identity(path)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def _read_cached_stats(directory, files, pairs):
     path = os.path.join(directory, "validated.json")
-    if not os.path.exists(path):
+    if not _cache_file_present(path):
         return None
-    _file_identity(path)
     try:
         with open(path) as handle:
             result = json.load(handle)
@@ -283,43 +507,69 @@ def _read_cached_stats(directory, files):
         for key in ("total_spots", "total_bases", "spot_length"):
             if not isinstance(stats[key], (int, float)) or not 0 < stats[key] < float("inf"):
                 return None
-        return stats
-    except (OSError, KeyError, TypeError, ValueError):
+    except (FileNotFoundError, KeyError, TypeError, ValueError):
         return None
+    # Older proofs could accept x/1/1 with x/1/2. Check every spot under the
+    # input lock before even a short extraction or a resumed run can use one.
+    if files[0]["mate"] and result.get("paired_header_version") != PAIRED_HEADER_VERSION:
+        return _validate_and_publish(directory, files, pairs)
+    return stats
+
+
+@contextmanager
+def _locked_input(directory, run):
+    pairs = _PairValidation(run)
+    try:
+        with acquire_exclusive_lock(os.path.join(directory, "input.lock"), lock_label="GSA original FASTQ"):
+            yield pairs
+    except OSError as error:
+        # Writer cleanup and lock release can each replace the active error.
+        # Check identity only: a reader may already have handled the failure.
+        prior = error.__context__
+        seen = set()
+        while pairs.failure is not None and prior is not None and id(prior) not in seen:
+            if prior is pairs.failure:
+                _add_pair_note(error, pairs.diagnostic)
+                break
+            seen.add(id(prior))
+            prior = prior.__context__
+        raise
+    finally:
+        pairs.failure = None
 
 
 def prepare_run(args, row, download, *, cache_only=False, max_file_workers=1):
     """Download and validate once under a cache lock; retain originals for round 2."""
     files = read_manifest(row)
     directory = cache_directory(args, row)
-    with acquire_exclusive_lock(os.path.join(directory, "input.lock"), lock_label="GSA original FASTQ"):
-        cached = _read_cached_stats(directory, files)
+    with _locked_input(directory, row["run"]) as pairs:
+        # Rechecking a verified legacy pair is read-only except for a successful
+        # proof refresh. A stricter parser must never send it through recovery.
+        cached = _read_cached_stats(directory, files, pairs)
         if cached is not None:
             print("Validated GSA input cache: {}".format(row["run"]), flush=True)
             return cached
         if cache_only:
             raise ValueError("GSA input must be prefetched again: {}".format(row["run"]))
         entries = {os.path.join(directory, entry["filename"]): entry for entry in files}
-        retried_files = set()
 
         def discard_corrupt(error):
             filename = error.path.removesuffix(".part")
-            if filename not in entries:
+            if filename not in entries or not error.recoverable:
                 raise error
             _file_identity(error.path)
             os.remove(error.path)
-            if filename in retried_files:
+            if filename in pairs.retried_files:
                 raise error
-            retried_files.add(filename)
+            pairs.retried_files[filename] = pairs.diagnostic
             print("Corrupt GSA FASTQ; retrying the affected file once: {}".format(error.path), flush=True)
 
         def fetch(path):
             entry = entries[path]
             partial = path + ".part"
-            for candidate in (path, partial):
-                if os.path.lexists(candidate):
-                    _file_identity(candidate)
-            if os.path.exists(path):
+            present = _cache_file_present(path)
+            _cache_file_present(partial)
+            if present:
                 return
             while True:
                 if not download(
@@ -354,16 +604,14 @@ def prepare_run(args, row, download, *, cache_only=False, max_file_workers=1):
 
         while True:
             try:
-                stats, identities = _scan_inputs(directory, files)
-                break
+                return _validate_and_publish(directory, files, pairs)
             except GsaCorruptInputError as exc:
-                discard_corrupt(exc)
-                fetch(exc.path.removesuffix(".part"))
-        result = {"schema": CACHE_SCHEMA, "stats": stats, "files": identities}
-        with atomic_output_path(os.path.join(directory, "validated.json")) as temporary:
-            with open(temporary, "w") as handle:
-                json.dump(result, handle, sort_keys=True)
-        return stats
+                # A failed replacement can have a different symptom. Keep the
+                # original pair error for that file, never one from a peer.
+                pairs.diagnostic = pairs.retried_files.get(exc.path) or pairs.diagnostic
+                with pairs.preserve_diagnostic():
+                    discard_corrupt(exc)
+                    fetch(exc.path)
 
 
 def prepare_gsa_metadata(args, metadata, download, *, max_workers=1, cache_only=False):
@@ -401,6 +649,10 @@ def prepare_gsa_metadata(args, metadata, download, *, max_workers=1, cache_only=
     if parallel_runs:
         results, failures = run_tasks_with_optional_threads(rows, prepare, max_workers=workers)
         failed_runs = ", ".join(str(rows[index]["run"]) for index, _ in failures)
+        # The CLI prints the group summary and notes, not individual task errors.
+        for _, error in failures:
+            if isinstance(error, ValueError):
+                error.add_note(str(error))
         raise_task_failures(failures, f"GSA input preparation failed for: {failed_runs}", error_type=OSError)
     else:
         results = {index: prepare(index) for index in rows}
@@ -414,8 +666,8 @@ def prepare_gsa_metadata(args, metadata, download, *, max_workers=1, cache_only=
     return metadata
 
 
-def _require_validated_cache(row, directory, files):
-    cached = _read_cached_stats(directory, files)
+def _require_validated_cache(row, directory, files, pairs):
+    cached = _read_cached_stats(directory, files, pairs)
     if cached is None:
         raise ValueError("GSA input cache changed or has not been validated: {}".format(row["run"]))
     if row.get("gsa_input_fingerprint") != cached["gsa_input_fingerprint"]:
@@ -426,62 +678,60 @@ def _require_validated_cache(row, directory, files):
 def open_validated_spots(args, row):
     """Hold the input lock while streaming every group from the measured cache."""
     directory = cache_directory(args, row)
-    with acquire_exclusive_lock(os.path.join(directory, "input.lock"), lock_label="GSA original FASTQ"):
+    with _locked_input(directory, row["run"]) as pairs:
         files = read_manifest(row)
-        _require_validated_cache(row, directory, files)
-        with closing(iter_spots(directory, files)) as spots:
+        _require_validated_cache(row, directory, files, pairs)
+        with closing(iter_spots(directory, files, pairs=pairs)) as spots:
             yield spots
 
 
-def extract_run(args, row, work_dir, start, end, return_stats=False):
-    directory = cache_directory(args, row)
-    with acquire_exclusive_lock(os.path.join(directory, "input.lock"), lock_label="GSA original FASTQ"):
-        return _extract_run_locked(args, row, work_dir, start, end, return_stats=return_stats)
-
-
-def _extract_run_locked(args, row, work_dir, start, end, return_stats=False):
-    files = read_manifest(row)
-    directory = cache_directory(args, row)
-    _require_validated_cache(row, directory, files)
-    start, end = int(start), int(end)
-    if start < 1 or end < start:
-        raise ValueError("Invalid GSA spot range")
-    paired = str(row["lib_layout"]).lower() == "paired"
-    paths = [
-        os.path.join(work_dir, str(row["run"]) + suffix + ".fastq.gz") for suffix in (["_1", "_2"] if paired else [""])
-    ]
-    spots, bases, dumped_spots, dumped_bases = 0, 0, 0, 0
-    min_length = int(getattr(args, "min_read_length", 0))
+def _write_selected_spots(source, paths, min_length, start, end):
     if min_length < 0:
         raise ValueError("--min_read_length must be >= 0.")
     with ExitStack() as stack:
-        outputs = [
-            stack.enter_context(gzip.open(stack.enter_context(atomic_output_path(path)), "wb", compresslevel=1))
-            for path in paths
-        ]
-        for number, spot in enumerate(iter_spots(directory, files), 1):
-            if number < start:
-                continue
-            if number > end:
+        # Finish both gzip streams before atomic_output_path publishes either mate.
+        temporary = [stack.enter_context(atomic_output_path(path)) for path in paths]
+        outputs = [stack.enter_context(gzip.open(path, "wb", compresslevel=1)) for path in temporary]
+        spots, bases, dumped_spots, dumped_bases = 0, 0, 0, 0
+        # Pull one spot past the range before publication. At EOF this also
+        # verifies the compressed trailers and detects an unmatched last mate.
+        for position, spot in enumerate(source, 1):
+            if position > end:
                 break
+            if position < start:
+                continue
             lengths = [len(record[1].rstrip(b"\r\n")) for record in spot]
+            spot_bases = sum(lengths)
             dumped_spots += 1
-            dumped_bases += sum(lengths)
+            dumped_bases += spot_bases
             if any(length < min_length for length in lengths):
                 continue
             for output, record in zip(outputs, spot, strict=True):
                 output.writelines(record)
-                bases += len(record[1].rstrip(b"\r\n"))
+            bases += spot_bases
             spots += 1
         if dumped_spots != end - start + 1:
             raise ValueError("Requested GSA spot range exceeds validated input")
+    return {
+        "num_dumped": dumped_spots,
+        "num_written": spots,
+        "num_rejected": dumped_spots - spots,
+        "bp_dumped": dumped_bases,
+        "bp_written": bases,
+        "bp_rejected": dumped_bases - bases,
+    }
+
+
+def extract_run(args, row, work_dir, start, end, return_stats=False):
+    """Write a one-based inclusive range from the same validated stream used for sampling."""
+    with open_validated_spots(args, row) as source:
+        start, end = int(start), int(end)
+        if start < 1 or end < start:
+            raise ValueError("Invalid GSA spot range")
+        min_length = int(getattr(args, "min_read_length", 0))
+        suffixes = ("_1", "_2") if str(row["lib_layout"]).lower() == "paired" else ("",)
+        paths = [os.path.join(work_dir, str(row["run"]) + suffix + ".fastq.gz") for suffix in suffixes]
+        counts = _write_selected_spots(source, paths, min_length, start, end)
     if return_stats:
-        return {
-            "num_dumped": dumped_spots,
-            "num_written": spots,
-            "num_rejected": dumped_spots - spots,
-            "bp_dumped": dumped_bases,
-            "bp_written": bases,
-            "bp_rejected": dumped_bases - bases,
-        }
-    return spots, bases
+        return counts
+    return counts["num_written"], counts["bp_written"]
